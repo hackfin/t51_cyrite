@@ -1,0 +1,14 @@
+# t51_tc01: our state field -> the VHDL register / variable
+st_tmod tmod
+st_t0_cnt cnt0
+st_t1_cnt cnt1
+st_t0_of of0
+st_t1_of of1
+st_t0_tick tick0
+st_t1_tick tick1
+st_t0_pin_r t0_r
+st_t1_pin_r t1_r
+st_t0_int_r i0_r
+st_t1_int_r i1_r
+st_presc prescaler
+st_tick12 tick12

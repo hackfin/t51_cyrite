@@ -1,0 +1,9 @@
+# Vivado products next to the exported inputs
+arty-*/build/*
+!arty-*/build/top.v
+!arty-*/build/powerdrive_arty.v
+!arty-*/build/top.xdc
+!arty-*/build/top.tcl
+!arty-*/build/mig7series.prj
+.mypy_cache/
+__pycache__/

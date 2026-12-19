@@ -1,0 +1,10 @@
+# t51_tc2: our state field -> the VHDL register / variable
+st_tcon tcon
+st_cnt cnt
+st_rcap cpt
+st_tick tick
+st_capture capture
+st_tick12 tick12
+st_presc prescaler
+st_pin_r t_r
+st_ex_r e_r

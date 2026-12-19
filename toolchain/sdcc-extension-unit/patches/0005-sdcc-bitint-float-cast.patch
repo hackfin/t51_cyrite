@@ -1,0 +1,81 @@
+Subject: [PATCH] sdcc: a _BitInt of standard width in float / fixed16x16 conversions
+
+optimizeOpWidth narrows integers to _BitInt(n); cnvToFloatCast and its three siblings had no
+support routine for them and hit assert (0) (SDCCopt.c:312, also stock mcs51 / ds390 4.4.0), e.g.
+float f (float x) { return x > 0 ? 1 : x < 0 ? -1 : 0; }.  Widths 8/16/32/64 now use the
+char / int / long / long long routines.
+
+diff --git a/src/SDCCopt.c b/src/SDCCopt.c
+--- a/src/SDCCopt.c
++++ b/src/SDCCopt.c
+@@ -261,6 +261,38 @@ cnvToFcall (iCode * ic, eBBlock * ebp)
+   addiCodeToeBBlock (ebp, newic, ip);
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* bitIntToStd - a _BitInt of a standard width (e.g. made by the   */
++/* width narrowing of optimizeOpWidth) as the standard integer, so */
++/* the float / fixed16x16 conversions below find a support routine */
++/*-----------------------------------------------------------------*/
++static void
++bitIntToStd (sym_link *type)
++{
++  if (!IS_BITINT (type))
++    return;
++  switch (SPEC_BITINTWIDTH (type))
++    {
++    case 8:
++      SPEC_NOUN (type) = V_CHAR;
++      break;
++    case 16:
++      SPEC_NOUN (type) = V_INT;
++      break;
++    case 32:
++      SPEC_NOUN (type) = V_INT;
++      SPEC_LONG (type) = 1;
++      break;
++    case 64:
++      SPEC_NOUN (type) = V_INT;
++      SPEC_LONGLONG (type) = 1;
++      break;
++    default:
++      return;
++    }
++  SPEC_BITINTWIDTH (type) = 0;
++}
++
+ /*-----------------------------------------------------------------*/
+ /* cnvToFloatCast - converts casts to floats to function calls     */
+ /*-----------------------------------------------------------------*/
+@@ -270,6 +302,7 @@ cnvToFloatCast (iCode * ic, eBBlock * ebp)
+   iCode *ip, *newic;
+   symbol *func = NULL;
+   sym_link *type = copyLinkChain (operandType (IC_RIGHT (ic)));
++  bitIntToStd (type);
+   SPEC_SHORT (type) = 0;
+   int linenno = ic->lineno;
+   int bwd, su;
+@@ -395,6 +428,7 @@ cnvToFixed16x16Cast (iCode * ic, eBBlock * ebp)
+   iCode *ip, *newic;
+   symbol *func = NULL;
+   sym_link *type = copyLinkChain (operandType (IC_RIGHT (ic)));
++  bitIntToStd (type);
+   SPEC_SHORT (type) = 0;
+   int linenno = ic->lineno;
+   int bwd, su;
+@@ -506,6 +540,7 @@ cnvFromFloatCast (iCode * ic, eBBlock * ebp)
+   iCode *ip, *newic;
+   symbol *func = NULL;
+   sym_link *type = copyLinkChain (operandType (IC_LEFT (ic)));
++  bitIntToStd (type);
+   SPEC_SHORT (type) = 0;
+   char *filename = ic->filename;
+   int lineno = ic->lineno;
+@@ -618,6 +653,7 @@ cnvFromFixed16x16Cast (iCode * ic, eBBlock * ebp)
+   iCode *ip, *newic;
+   symbol *func = NULL;
+   sym_link *type = copyLinkChain (operandType (IC_LEFT (ic)));
++  bitIntToStd (type);
+   SPEC_SHORT (type) = 0;
+   char *filename = ic->filename;
+   int lineno = ic->lineno;

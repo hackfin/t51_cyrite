@@ -1,0 +1,242 @@
+Subject: [PATCH] sdcc -mt51: front end (tagless 4-byte generic pointer, const data and string literals in xdata via XINIT, &local is a linear pointer)
+
+ src/SDCCast.c  | 15 ++++++++++-----
+ src/SDCCcse.c  |  2 +-
+ src/SDCCglue.c | 33 ++++++++++++++++++++++++++++-----
+ src/SDCCmem.c  |  2 +-
+ src/SDCCsymt.c | 14 +++++++++-----
+ 5 files changed, 49 insertions(+), 17 deletions(-)
+
+diff --git a/src/SDCCast.c b/src/SDCCast.c
+index 86eef4a..e2010b6 100644
+--- a/src/SDCCast.c
++++ b/src/SDCCast.c
+@@ -28,6 +28,11 @@
+ 
+ #include "common.h"
+ #include "dbuf_string.h"
++
++/* a constant / string literal object: S_CODE, or for -mt51 implicit xdata
++   (const data and literals live in data memory there) */
++#define T51_LITSCLS(e) (SPEC_SCLS (e) == S_CODE || \
++                        (TARGET_IS_T51 && SPEC_SCLS (e) == S_XDATA && SPEC_SCLS_IMPLICITINTRINSIC (e)))
+ #include "SDCCbtree.h"
+ #include "SDCCset.h"
+ 
+@@ -1341,7 +1346,7 @@ createIvalCharPtr (ast * sym, sym_link * type, ast * iexpr, ast * rootVal)
+ 
+   /* if this is a pointer & right is a literal array then */
+   /* just assignment will do                              */
+-  if (IS_PTR (type) && ((IS_LITERAL (iexpr->etype) || (IS_SPEC (iexpr->etype) && SPEC_SCLS (iexpr->etype) == S_CODE)) && IS_ARRAY (iexpr->ftype)))
++  if (IS_PTR (type) && ((IS_LITERAL (iexpr->etype) || (IS_SPEC (iexpr->etype) && T51_LITSCLS (iexpr->etype))) && IS_ARRAY (iexpr->ftype)))
+     return newNode ('=', sym, iexpr);
+ 
+   /* left side is an array so we have to assign each element */
+@@ -1367,7 +1372,7 @@ createIvalCharPtr (ast * sym, sym_link * type, ast * iexpr, ast * rootVal)
+       return decorateType (resolveSymbols (rast), RESULT_TYPE_NONE, true);
+     }
+ 
+-  if ((IS_LITERAL (iexpr->etype) || (IS_SPEC (iexpr->etype) && SPEC_SCLS (iexpr->etype) == S_CODE)) && IS_ARRAY (iexpr->ftype))
++  if ((IS_LITERAL (iexpr->etype) || (IS_SPEC (iexpr->etype) && T51_LITSCLS (iexpr->etype))) && IS_ARRAY (iexpr->ftype))
+     {
+       /* for each character generate an assignment */
+       /* to the array element */
+@@ -1681,7 +1686,7 @@ stringToSymbol (value *val)
+   sym->type = copyLinkChain (val->type);
+   sym->etype = getSpec (sym->type);
+   /* change to storage class & output class */
+-  SPEC_SCLS (sym->etype) = S_CODE;
++  SPEC_SCLS (sym->etype) = TARGET_IS_T51 ? S_XDATA : S_CODE;   /* -mt51: literals in data memory */
+   SPEC_SCLS_IMPLICITINTRINSIC (sym->etype) = true;
+   SPEC_CVAL (sym->etype).v_char = SPEC_CVAL (val->etype).v_char;
+   SPEC_STAT (sym->etype) = 1;
+@@ -1870,7 +1875,7 @@ constExprValue (ast * cexpr, int check)
+     {
+       /* then check if this is a literal array
+          in code segment */
+-      if (SPEC_SCLS (cexpr->etype) == S_CODE && SPEC_CVAL (cexpr->etype).v_char && IS_ARRAY (cexpr->ftype))
++      if (T51_LITSCLS (cexpr->etype) && SPEC_CVAL (cexpr->etype).v_char && IS_ARRAY (cexpr->ftype))
+         {
+           value *val = valFromType (cexpr->ftype);
+           SPEC_SCLS (val->etype) = S_LITERAL;
+@@ -5014,7 +5019,7 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
+                     {
+                       DCL_TYPE (LTYPE (tree)) = DCL_TYPE (RTYPE (tree));
+                     }
+-                  else
++                  else if (GPTRSIZE > FARPTRSIZE)
+                     {
+                       gpVal = pointerTypeToGPByte (DCL_TYPE (RTYPE (tree)), NULL, NULL);
+                       gpVal <<= getSize (RTYPE (tree)) * 8;
+diff --git a/src/SDCCcse.c b/src/SDCCcse.c
+index 0e1bd47..0f1dc9c 100644
+--- a/src/SDCCcse.c
++++ b/src/SDCCcse.c
+@@ -1317,7 +1317,7 @@ algebraicOpts (iCode * ic, eBBlock * ebp)
+             {
+               double litval = operandLitValue (IC_RIGHT (ic));
+               unsigned long long llitval = operandLitValueUll (IC_RIGHT (ic));
+-              if (IS_GENPTR(ctype) && IS_PTR(otype))
++              if (IS_GENPTR(ctype) && IS_PTR(otype) && GPTRSIZE > FARPTRSIZE)
+                 {
+                   unsigned long gpVal = 0;
+                   const char *name = IS_SYMOP (IC_RESULT (ic)) ? OP_SYMBOL (IC_RESULT (ic))->name : NULL;
+diff --git a/src/SDCCglue.c b/src/SDCCglue.c
+index f4c36e1..668f2d8 100644
+--- a/src/SDCCglue.c
++++ b/src/SDCCglue.c
+@@ -213,6 +213,18 @@ emitRegularMap (memmap *map, bool addPublics, bool arFlag)
+       if (IS_FUNC (sym->type) && !(sym->isitmp))
+         continue;
+ 
++      /* -mt51: a string literal lives in initialized xdata; its bytes
++         (SPEC_CVAL, no ival) go to XINIT like any initializer */
++      if (TARGET_IS_T51 && map == xidata && sym->isstrlit && !sym->ival)
++        {
++          newSym = copySymbol (sym);
++          SPEC_OCLS (newSym->etype) = xinit;
++          SNPRINTF (newSym->name, sizeof (newSym->name), "__xinit_%s", sym->name);
++          SNPRINTF (newSym->rname, sizeof (newSym->rname), "__xinit_%s", sym->rname);
++          SPEC_STAT (newSym->etype) = 1;
++          addSet (&xinit->syms, newSym);
++        }
++
+       /* if it has an initial value then do it only if
+          it is a global variable */
+       if (sym->ival && sym->level == 0)
+@@ -832,6 +844,12 @@ _printPointerType (struct dbuf_s *oBuf, const char *name, int size)
+ static void
+ printPointerType (struct dbuf_s *oBuf, const char *name)
+ {
++  if (TARGET_IS_T51)
++    {
++      /* -mt51: 4-byte linear pointer; statics are in segment 0 */
++      dbuf_printf (oBuf, "\t.byte %s, (%s >> 8), 0x00, 0x00\n", name, name);
++      return;
++    }
+   _printPointerType (oBuf, name, (options.model == MODEL_FLAT24) ? 3 : 2);
+   dbuf_printf (oBuf, "\n");
+ }
+@@ -844,6 +862,11 @@ printGPointerType (struct dbuf_s *oBuf, const char *iname, const char *oname, in
+ {
+   int byte = pointerTypeToGPByte (type, iname, oname);
+   int size = (options.model == MODEL_FLAT24) ? 3 : 2;
++  if (TARGET_IS_T51)
++    {
++      printPointerType (oBuf, iname);
++      return;
++    }
+   if (byte == -1)
+     {
+       _printPointerType (oBuf, iname, size + 1);
+@@ -1473,7 +1496,7 @@ printIvalFuncPtr (sym_link * type, initList * ilist, struct dbuf_s *oBuf)
+           dbuf_printf (oBuf, "\tret #<%s\n", name);
+           dbuf_printf (oBuf, "\tret #>%s\n", name);
+         }
+-      else if (TARGET_IS_STM8 && FUNCPTRSIZE == 3)
++      else if (TARGET_IS_STM8 && FUNCPTRSIZE == 3 || TARGET_IS_T51)
+         {
+           _printPointerType (oBuf, name, size);
+           dbuf_printf (oBuf, "\n");
+@@ -1729,7 +1752,7 @@ printIvalPtr (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oBuf)
+             dbuf_printf (oBuf, ",%s\n", aopLiteral (val, 2));
+           break;
+         case 4:
+-          if (TARGET_IS_DS390 || TARGET_IS_DS400)
++          if (TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51)
+             dbuf_printf (oBuf, "\t.byte %s,%s,%s,%s\n", aopLiteral (val, 0), aopLiteral (val, 1), aopLiteral (val, 2), aopLiteral (val, 3));
+           else
+             wassertl(0, "Printing pointer of invalid size");
+@@ -1979,7 +2002,7 @@ emitStaticSeg (memmap *map, struct dbuf_s *oBuf)
+                  IS_INT (sym->type->next) && !IS_LONG (sym->type->next) && SPEC_CVAL (sym->etype).v_char16 ||
+                  IS_INT (sym->type->next) && IS_LONG (sym->type->next) && SPEC_CVAL (sym->etype).v_char32))
+                 {
+-                  if (options.const_seg)
++                  if (options.const_seg && map != xinit)
+                     dbuf_tprintf(&code->oBuf, "\t!area\n", options.const_seg);
+                   dbuf_printf (oBuf, "%s:\n", sym->rname);
+                   if (IS_CHAR (sym->type->next))
+@@ -1990,7 +2013,7 @@ emitStaticSeg (memmap *map, struct dbuf_s *oBuf)
+                     printChar32 (oBuf, SPEC_CVAL (sym->etype).v_char32, size / 4);
+                   else
+                     wassert (0);
+-                  if (options.const_seg)
++                  if (options.const_seg && map != xinit)
+                     dbuf_tprintf(oBuf, "\t!areacode\n", options.code_seg);
+                 }
+               else
+@@ -2285,7 +2308,7 @@ glue (void)
+   dbuf_init (&ovrBuf, 4096);
+ 
+   mcs51_like = (port->general.glue_up_main &&
+-                (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400));
++                (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51));
+ 
+   /* print the global struct definitions */
+   if (options.debug)
+diff --git a/src/SDCCmem.c b/src/SDCCmem.c
+index bdbe165..6d6a2b1 100644
+--- a/src/SDCCmem.c
++++ b/src/SDCCmem.c
+@@ -121,7 +121,7 @@ initMem ()
+      DEBUG-NAME     -   'A'
+      POINTER-TYPE   -   FPOINTER
+    */
+-  xstack = allocMap (0, 1, 1, 0, 0, 0, options.xstack_loc, XSTACK_NAME, 'A', PPOINTER);
++  xstack = allocMap (0, 1, 1, 0, 0, 0, options.xstack_loc, XSTACK_NAME, 'A', TARGET_IS_T51 ? FPOINTER : PPOINTER);   /* -mt51: &local is a 4-byte linear pointer */
+ 
+   /* internal stack segment ;
+      SFRSPACE       -   NO
+diff --git a/src/SDCCsymt.c b/src/SDCCsymt.c
+index 44ece4f..992c053 100644
+--- a/src/SDCCsymt.c
++++ b/src/SDCCsymt.c
+@@ -2094,7 +2094,9 @@ checkSClass (symbol *sym, int isProto)
+         t = t->next;
+       if (IS_CONSTANT (t))
+         {
+-          SPEC_SCLS (sym->etype) = S_CODE;
++          /* -mt51: const data lives in data memory, so a generic pointer is
++             a plain linear address (no code-space tag) */
++          SPEC_SCLS (sym->etype) = TARGET_IS_T51 ? S_XDATA : S_CODE;
+           SPEC_SCLS_IMPLICITINTRINSIC (sym->etype) = true;
+         }
+     }
+@@ -2767,7 +2769,9 @@ compareFuncType (sym_link * dest, sym_link * src)
+       return 0;
+     }
+ 
+-  if (IFFUNC_ISBANKEDCALL (dest) != IFFUNC_ISBANKEDCALL (src))
++  /* -mt51: every function pointer is {addr16, bank8} and called through the
++     trampoline, so banked and common functions have compatible pointers */
++  if (!TARGET_IS_T51 && IFFUNC_ISBANKEDCALL (dest) != IFFUNC_ISBANKEDCALL (src))
+     return 0;
+ 
+   if (IFFUNC_ISWPARAM (dest) != IFFUNC_ISWPARAM (src))
+@@ -3084,7 +3088,7 @@ compareTypeExact (sym_link * dest, sym_link * src, long level)
+                     return 0;
+                   if (IFFUNC_ISNAKED (dest) != IFFUNC_ISNAKED (src))
+                     return 0;
+-                  if (IFFUNC_ISBANKEDCALL (dest) != IFFUNC_ISBANKEDCALL (src))
++                  if (!TARGET_IS_T51 && IFFUNC_ISBANKEDCALL (dest) != IFFUNC_ISBANKEDCALL (src))
+                     return 0;
+                   if (IFFUNC_ISZ88DK_FASTCALL (dest) != IFFUNC_ISZ88DK_FASTCALL (src))
+                     return 0;
+@@ -3213,7 +3217,7 @@ compareTypeExact (sym_link * dest, sym_link * src, long level)
+           if (srcScls == S_FIXED)
+             srcScls = (options.useXstack ? S_XSTACK : S_STACK);
+         }
+-      else if (TARGET_IS_DS390 || TARGET_IS_DS400 || options.useXstack || TARGET_IS_HC08 || TARGET_IS_S08)
++      else if (TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51 || options.useXstack || TARGET_IS_HC08 || TARGET_IS_S08)
+         {
+           if (destScls == S_FIXED)
+             destScls = S_XDATA;
+@@ -3390,7 +3394,7 @@ checkFunction (symbol * sym, symbol * csym)
+     sym->type->next = sym->etype = newIntLink ();
+ 
+   /* function cannot return aggregate */
+-  if ((TARGET_IS_DS390)  && IS_AGGREGATE (sym->type->next))
++  if ((TARGET_IS_DS390 || TARGET_IS_T51) && IS_AGGREGATE (sym->type->next))
+     {
+       werrorfl (sym->fileDef, sym->lineDef, E_FUNC_AGGR, sym->name);
+       return 0;

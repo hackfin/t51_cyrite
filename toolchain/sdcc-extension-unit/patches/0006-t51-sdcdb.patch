@@ -1,0 +1,2396 @@
+Subject: [PATCH] sdcdb -mt51: source debugging of banked programs over tools/pdsim51.py
+
+debugger/mcs51/t51.c (new): code addresses bank:addr16, the stack walked from the code in front of each
+return address (direct and banked calls, _bpx chain) instead of hidden break points at every function;
+step, next, finish, frames on top of it. Options -mt51, -port N.
+Values (all targets): p->m, p[i], *p, arrays, unions, bit fields, negative int, 8-byte integers.
+Records (all targets): the level_sublevel numbers, G$f$0_0$0 = G$f$0$0 and DA<n>d of SDCC 4.x, which
+stock sdcdb 4.4.0 does not parse.
+src/cdbFile.c: type records for _Bool, long long, _BitInt (were without type letter / int). The
+compiler's assembler output does not change.
+
+--- a/debugger/mcs51/Makefile.in
++++ b/debugger/mcs51/Makefile.in
+@@ -34,7 +34,7 @@
+ LIBDIRS         =
+ 
+ OBJECTS		= sdcdb.o symtab.o simi.o \
+-		  break.o cmd.o
++		  break.o cmd.o t51.o
+ SLIBOBJS	= NewAlloc.o dbuf.o dbuf_string.o
+ SDCCOBJS	= SDCCset.o SDCChasht.o SDCCerr.o
+ 
+--- a/debugger/mcs51/cmd.c
++++ b/debugger/mcs51/cmd.c
+@@ -28,6 +28,7 @@
+ #include "break.h"
+ #include "cmd.h"
+ #include "newalloc.h"
++#include "t51.h"
+ 
+ /* default number of lines to list out */
+ #define LISTLINES 10
+@@ -422,7 +423,8 @@
+         {
+           if (mod->cLines[next_line]->addr != INT_MAX)
+             {
+-              setBreakPoint (mod->cLines[next_line]->addr, CODE, bpType,
++              setBreakPoint (t51mode ? t51LineAddr (mod, next_line) :
++                             mod->cLines[next_line]->addr, CODE, bpType,
+                              userBpCB, mod->c_name, next_line);
+               return;
+ //            break;
+@@ -473,9 +475,9 @@
+     {
+       if (srcMode == SRC_CMODE)
+         {
+-          if (mod->cLines[line]->addr)
++          if (mod->cLines[line]->addr && mod->cLines[line]->addr != INT_MAX)
+             {
+-              clearUSERbp (mod->cLines[line]->addr);
++              clearUSERbp (t51mode ? t51LineAddr (mod, line) : mod->cLines[line]->addr);
+               break;
+             }
+         }
+@@ -767,6 +769,8 @@
+ /* preparePrint - common parse function for  set variable,         */
+ /*                output, print and display                        */
+ /*-----------------------------------------------------------------*/
++static int derefs = 0;          /* leading '*' of the expression */
++
+ static char *preparePrint (char *s, context *cctxt, int *fmt, symbol **sym)
+ {
+   char *bp;
+@@ -801,6 +805,8 @@
+       s++;
+       s = trim_left(s);
+     }
++  for ( derefs = 0; *s == '*'; derefs++ )
++      s = trim_left(s+1);
+   for ( bp = s; *bp && ( isalnum( *bp ) || *bp == '_' || *bp == '$'); bp++ );
+   save_ch = *bp;
+   if ( *bp )
+@@ -808,10 +814,10 @@
+ 
+   if ( *s )
+       *sym = symLookup(s, cctxt);
+-  *bp = save_ch;
+ 
+   if ( ! *sym )
+       fprintf(stdout,"No symbol \"%s\" in current context.\n", s);
++  *bp = save_ch;
+   return bp;
+ }
+ 
+@@ -834,11 +840,11 @@
+     }
+   for (j=0, i=0; i < m->nasmLines; i++)
+     {
+-      if (saddr >= 0 && m->asmLines[i]->addr < saddr)
++      if (saddr != (unsigned) -1 && m->asmLines[i]->addr < saddr)
+         {
+           continue;
+         }
+-      if (eaddr >= 0 && m->asmLines[i]->addr > eaddr)
++      if (m->asmLines[i]->addr > eaddr)
+         {
+           continue;
+         }
+@@ -1146,6 +1152,12 @@
+         {
+           fprintf(stderr, "Function \"%s\" not defined.\n", bp+1);
+         }
++      else if (t51mode && srcMode == SRC_CMODE)
++        {
++          int line;
++          unsigned addr = t51BodyAddr (func, &line);
++          setBreakPoint (addr, CODE, bpType, userBpCB, func->mod->c_name, line);
++        }
+       else
+         {
+           Dprintf (D_break, ("commonSetUserBp: d) \n"));
+@@ -1163,6 +1175,12 @@
+     {
+       fprintf(stderr, "Function \"%s\" not defined.\n", s);
+     }
++  else if (t51mode && srcMode == SRC_CMODE)
++    {
++      int line;
++      unsigned addr = t51BodyAddr (func, &line);
++      setBreakPoint (addr, CODE, bpType, userBpCB, func->mod->c_name, line);
++    }
+   else
+     {
+       setBPatModLine (func->mod,
+@@ -1197,7 +1215,7 @@
+ int cmdJump (char *s, context *cctxt)
+ {
+   char *bp;
+-  if (STACK_EMPTY(callStack))
++  if (t51mode ? !t51Running() : STACK_EMPTY(callStack))
+     {
+       fprintf (stdout, "The program is not running.\n");
+       return 0;
+@@ -1213,7 +1231,7 @@
+     }
+   if (*s == '*' && isdigit(*(s+1)))
+     {
+-      unsigned int addr = atoi(s);
++      unsigned int addr = strtoul(s+1, 0, 0);
+       if (cctxt && cctxt->func &&
+           cctxt->func->sym->addr <= addr &&
+           cctxt->func->sym->eaddr >= addr)
+@@ -1365,6 +1383,13 @@
+ /*-----------------------------------------------------------------*/
+ int cmdContinue (char *s, context *cctxt)
+ {
++  if (t51mode)
++    {
++      if (t51Running())
++          fprintf(stdout, "Continuing.\n");
++      showfull = 1;
++      return t51Continue ();
++    }
+   if (STACK_EMPTY(callStack))
+     {
+       fprintf(stdout, "The program is not being run.\n");
+@@ -1490,6 +1515,11 @@
+ /*-----------------------------------------------------------------*/
+ int cmdStepi (char *s, context *cctxt)
+ {
++  if (t51mode)
++    {
++      showfull = 1;
++      return t51Step (0, 1);
++    }
+   if (0 /*STACK_EMPTY(callStack)*/)
+     {
+       fprintf (stdout, "The program is not being run.\n");
+@@ -1511,6 +1541,12 @@
+ {
+   function *func = NULL;
+ 
++  if (t51mode)
++    {
++      showfull = 1;
++      return t51Step (0, 0);
++    }
++
+   if (STACK_EMPTY (callStack))
+     {
+       fprintf (stdout, "The program is not being run.\n");
+@@ -1603,6 +1639,11 @@
+ /*-----------------------------------------------------------------*/
+ int cmdNexti (char *s, context *cctxt)
+ {
++  if (t51mode)
++    {
++      showfull = 1;
++      return t51Step (1, 1);
++    }
+   if (STACK_EMPTY (callStack))
+     {
+       fprintf (stdout, "The program is not being run.\n");
+@@ -1623,6 +1664,12 @@
+ int cmdNext (char *s, context *cctxt)
+ {
+   function *func = NULL;
++
++  if (t51mode)
++    {
++      showfull = 1;
++      return t51Step (1, 0);
++    }
+   /* next is almost the same as step except we don't
+      we don't set break point for all function entry
+      points */
+@@ -1708,7 +1755,18 @@
+ int cmdRun (char *s, context *cctxt)
+ {
+   char buff[10];
+-  if (STACK_EMPTY (callStack))
++  if (t51mode && (!t51Running() || *trim_left(s) == 'y'))       /* "run y": do not ask */
++    {
++      if ( ! simactive )
++        {
++          fprintf (stdout, "No executable file specified.\nUse the \"file\" command.\n");
++          return 0;
++        }
++      fprintf (stdout, "Starting program\n");
++      showfull = 1;
++      return t51Run ();
++    }
++  if (!t51mode && STACK_EMPTY (callStack))
+     {
+       fprintf (stdout, "Starting program\n");
+       if ( ! simactive )
+@@ -1727,6 +1785,11 @@
+ 
+       if (fgets (buff, sizeof(buff), stdin) && toupper(buff[0]) == 'Y')
+         {
++          if (t51mode)
++            {
++              showfull = 1;
++              return t51Run ();
++            }
+           simReset();
+           resetHitCount();
+           simGo(0);
+@@ -2056,6 +2119,8 @@
+   fprintf (stdout, "SP  : 0x%02lX (0x%04lX)\n", val, val ? simGetValue (val-1, 'B', 2) : 0);
+   fprintf (stdout, "PSW : 0x%02X | CY : %c | AC : %c | OV : %c | P : %c\n",
+            i, (i&0x80)?'1':'0', (i&0x40)?'1':'0', (i&4)?'1':'0', (i&1)?'1':'0');
++  if (t51mode)
++      t51PrintRegs ();
+   if (all)
+     {
+       fprintf (stdout, "Special Function Registers:\n");
+@@ -2100,6 +2165,11 @@
+   function *func ;
+   int i = 0 ;
+ 
++  if (t51mode)
++    {
++      t51Where ();
++      return;
++    }
+   STACK_STARTWALK(callStack) ;
+   while ((func = STACK_WALK(callStack)))
+     {
+@@ -2481,14 +2551,14 @@
+         {
+           if ( (pline+i) >= list_mod->ncLines )
+               break;
+-          fprintf (stdout, "%d\t%s", pline+i,
++          fprintf (stdout, "%d\t%s", pline+i+1,
+                    list_mod->cLines[pline+i]->src);
+         }
+       else
+         {
+           if ( (pline+i) >= list_mod->nasmLines )
+               break;
+-          fprintf (stdout, "%d\t%s", pline+i,
++          fprintf (stdout, "%d\t%s", pline+i+1,
+                    list_mod->asmLines[pline+i]->src);
+         }
+     }
+@@ -2512,6 +2582,7 @@
+       unsigned char b[4];
+     } v;
+ 
++  v.val = 0;
+   if (IS_FLOAT(type))
+     {
+       v.f = (float)strtod (val, NULL);
+@@ -2658,6 +2729,11 @@
+     } v;
+ 
+   v.val = simGetValue (addr, mem, size);
++  if (simUnknown)
++    {
++      fprintf (stdout, "<unknown>");
++      return;
++    }
+   /* if this a floating point number then */
+   if (IS_FLOAT (type))
+     {
+@@ -2665,7 +2741,9 @@
+     }
+   else if (IS_PTR (type))
+     {
+-      fprintf (stdout, "0x%*lx", size<<1, v.val);
++      fprintf (stdout, "0x%0*lx", size<<1, v.val);
++      if (t51mode && IS_DECL (type->next) && DCL_TYPE (type->next) == FUNCTION)
++          t51PrintCode (v.val);
+     }
+   else if (IS_INTEGRAL (type))
+     {
+@@ -2683,6 +2761,13 @@
+               printFmtInteger ((SPEC_USIGN(etype)?"0x%02x":"'\\%o'"),
+                                fmt, (long)v.val, 0, size);
+         }
++      else if (IS_INT (etype) && size == 8)
++        {
++          unsigned long long vv = simGetValue (addr + 4, mem, 4);
++          vv = vv << 32 | (v.val & 0xffffffffu);
++          fprintf (stdout, fmt == FMT_HEX ? "0x%016llx" :
++                   SPEC_USIGN (etype) ? "%llu" : "%lld", vv);
++        }
+       else if (IS_INT (etype))
+         {
+           if (IS_LONG (etype))
+@@ -2694,11 +2779,16 @@
+               if (SPEC_USIGN (etype))
+                   printFmtInteger ("%u", fmt, (long)v.i.lo, 0, size);
+               else
+-                  printFmtInteger ("%d", fmt, (long)v.i.lo, 1, size);
++                  printFmtInteger ("%d", fmt,
++                                   (fmt == FMT_NON || fmt == FMT_DEZ) ? (long)(short)v.i.lo : (long)v.i.lo,
++                                   1, size);
+         }
+       else if (IS_BITVAR (etype))
+         {
+-          fprintf (stdout, "%c", (v.val?'1':'0'));
++          if (SPEC_BLEN (etype) > 1)
++              fprintf (stdout, "%lu", (v.val >> SPEC_BSTR (etype)) & ((1ul << SPEC_BLEN (etype)) - 1));
++          else
++              fprintf (stdout, "%c", ((v.val >> SPEC_BSTR (etype)) & 1 ?'1':'0'));
+         }
+       else
+         {
+@@ -2716,7 +2806,9 @@
+ /*-----------------------------------------------------------------*/
+ static void printValFunc (symbol *sym, int fmt)
+ {
+-  fprintf (stdout, "print function not yet implemented");
++  fprintf (stdout, "{function} 0x%06x", sym->addr);
++  if (t51mode)
++      t51PrintCode (sym->addr);
+ }
+ 
+ /*-----------------------------------------------------------------*/
+@@ -2753,7 +2845,7 @@
+ static void printStructValue (symbol *sym, st_link *type,
+                               char space, unsigned int addr, int fmt)
+ {
+-  symbol *fields = SPEC_STRUCT(type)->fields;
++  symbol *fields = completeStruct(SPEC_STRUCT(type))->fields;
+   int first = 1;
+ 
+   fprintf (stdout, " { ");
+@@ -2763,13 +2855,12 @@
+       first = 0;
+       if (IS_AGGREGATE (fields->type))
+         {
+-          printValAggregates (fields, fields->type, space, addr, fmt);
++          printValAggregates (fields, fields->type, space, addr + fields->offset, fmt);
+         }
+       else
+         {
+-          printValBasic (fields, fields->type, space, addr, getSize(fields->type), fmt);
++          printValBasic (fields, fields->type, space, addr + fields->offset, fields->size, fmt);
+         }
+-      addr += getSize (fields->type);
+       fields = fields->next;
+     }
+   fprintf (stdout, "}");
+@@ -2809,9 +2900,25 @@
+   int n;
+   char *s, *s2;
+   char save_ch, save_ch2;
++  char space = sym->addrspace;
++  int nderef = derefs;
+ 
+   /* if it is on stack then compute address & fall thru */
+-  if (sym->isonstack)
++  if (t51mode)
++    {
++      if (sym->noloc || (space == 'R' && !t51RegsValid ()))
++        {
++          fprintf (stdout, sym->noloc ? "\"%s\": optimized out\n" :
++                   "\"%s\" is in a register that the call has overwritten, its value is saved on the stack\n", sym->name);
++          return 1;
++        }
++      if (sym->isonstack && !t51StackAddr (sym->offset, &sym->addr))
++        {
++          fprintf (stdout, "\"%s\": no stack frame here\n", sym->name);
++          return 1;
++        }
++    }
++  else if (sym->isonstack)
+     {
+       symbol *bp = symLookup ("bp", cctxt);
+       if (!bp)
+@@ -2844,9 +2951,42 @@
+   type = sym->type;
+   size = sym->size;
+ 
+-  while (*rs)
++  for (;;)
+     {
+-      if (*rs == '[' && IS_ARRAY(type))
++      while (isspace (*rs))
++          rs++;
++      if (!*rs)
++        {
++          if (!nderef)
++              break;
++          nderef--;
++          if (!IS_PTR (type) && !IS_ARRAY (type))
++            {
++              fprintf (stdout, "\"%s\" is not a pointer\n", sym->name);
++              return 1;
++            }
++          if (IS_PTR (type))
++            {
++              addr = simGetValue (addr, space, getSize (type));
++              space = DCL_TYPE (type) == CPOINTER ? 'C' : 'F';
++            }
++          type = type->next;
++          size = getSize (type);
++          continue;
++        }
++      /* p->m and p[i]: follow the pointer, then as .m and [i] */
++      if (IS_PTR (type) && (*rs == '[' || (rs[0] == '-' && rs[1] == '>')))
++        {
++          addr = simGetValue (addr, space, getSize (type));
++          space = DCL_TYPE (type) == CPOINTER ? 'C' : 'F';
++          if (*rs == '-')
++            {
++              type = type->next;
++              size = getSize (type);
++              rs++;             /* at the '>', taken as '.' below */
++            }
++        }
++      if (*rs == '[' && (IS_ARRAY(type) || IS_PTR(type)))
+         {
+           s = rs+1;
+           while (*rs && *rs != ']')
+@@ -2873,13 +3013,19 @@
+                   fprintf (stdout, "Wrong type of variable \"%s\" for index \n", s);
+                   return 1;
+                 }
+-              n = simGetValue (fields->addr, fields->addrspace, getSize (fields->type));
++              if (t51mode && (fields->noloc || (fields->addrspace == 'R' && !t51RegsValid ()) ||
++                              (fields->isonstack && !t51StackAddr (fields->offset, &fields->addr))))
++                {
++                  fprintf (stdout, "No value of \"%s\" here.\n", fields->name);
++                  return 1;
++                }
++              n = simGetValue (fields->addr, fields->addrspace, fields->size);
+             }
+           else
+             {
+               n = strtol (s, 0, 0);
+             }
+-          if (n < 0 || n >= DCL_ELEM (type))
++          if (IS_ARRAY (type) && (n < 0 || n >= DCL_ELEM (type)))
+             {
+               fprintf (stdout, "Wrong index %d.\n", n);
+               return 1;
+@@ -2889,7 +3035,7 @@
+           addr += size * n;
+           *rs++ = save_ch;
+         }
+-      else if (*rs == '.' && IS_STRUCT (type))
++      else if ((*rs == '.' || *rs == '>') && IS_STRUCT (type))
+         {
+           s = rs+1;
+           /* search structure element */
+@@ -2897,7 +3043,7 @@
+           save_ch = *rs;
+           if ( *rs )
+               *rs = '\0';
+-          for (fields = SPEC_STRUCT (type)->fields; fields; fields = fields->next)
++          for (fields = completeStruct (SPEC_STRUCT (type))->fields; fields; fields = fields->next)
+             {
+               if (!(strcmp (s, fields->name)))
+                   break;
+@@ -2909,12 +3055,13 @@
+               return 1;
+             }
+           type = fields->type;
+-          size = getSize (type);
++          size = fields->size;
+           addr += fields->offset;
+         }
+       else
+         {
+-          break;
++          fprintf (stdout, "Cannot apply \"%s\" to \"%s\"\n", rs, sym->name);
++          return 1;
+         }
+     }
+ 
+@@ -2927,7 +3074,7 @@
+         }
+       else
+         {
+-          printValAggregates (sym, type, sym->addrspace, addr, fmt);
++          printValAggregates (sym, type, space, addr, fmt);
+         }
+     }
+   else if (IS_FUNC (type))   /* functions */
+@@ -2947,7 +3094,11 @@
+           if ( cmp )
+             {
+               unsigned long lval;
+-              lval = simGetValue (addr, sym->addrspace, size);
++              lval = simGetValue (addr, space, size);
++              if (IS_BITFIELD (type) && SPEC_BLEN (type))
++                  lval = (lval >> SPEC_BSTR (type)) & ((1ul << SPEC_BLEN (type)) - 1);
++              if (size <= 4)
++                  newval &= (1ul << (8 * size)) - 1;
+               switch ( cmp )
+                 {
+                   case '<' : return ( lval <  newval ? 1:0 ); break;
+@@ -2960,7 +3111,7 @@
+             }
+           else
+             {
+-              if ( sym->addrspace == 'I' && addr == 0xb8 )
++              if ( !t51mode && sym->addrspace == 'I' && addr == 0xb8 )
+                 {
+                   /* Symbol with address of IP */
+                   if ( cctxt )
+@@ -2969,14 +3120,22 @@
+                 }
+               else
+                 {
+-                  simSetValue (addr, sym->addrspace, size, newval);
++                  if (IS_BITFIELD (type) && SPEC_BLEN (type) && space != 'H' && space != 'J')
++                    {
++                      /* keep the neighbours in the same bytes */
++                      unsigned long mask = ((1ul << SPEC_BLEN (type)) - 1) << SPEC_BSTR (type);
++                      size = (SPEC_BSTR (type) + SPEC_BLEN (type) + 7) / 8;
++                      newval = (simGetValue (addr, space, size) & ~mask) |
++                               ((newval << SPEC_BSTR (type)) & mask);
++                    }
++                  simSetValue (addr, space, size, newval);
+                 }
+               return 1;
+             }
+         }
+       else
+         {
+-          printValBasic (sym, type, sym->addrspace, addr, size, fmt);
++          printValBasic (sym, type, space, addr, size, fmt);
+         }
+     }
+   if ( flg > 0 )
+@@ -2985,11 +3144,25 @@
+ }
+ 
+ /*-----------------------------------------------------------------*/
++/* t51PrintSymValue - the value a function has returned            */
++/*-----------------------------------------------------------------*/
++void t51PrintSymValue (st_link *type)
++{
++  static const char *regs[] = { "dpl", "dph", "b", "a" };
++  static unsigned addr = 0;
++  int i;
++  if (!addr)
++      for (i = 0; i < 4; i++)
++          addr = simRegMap (regs[i], i);
++  printValBasic (NULL, type, 'R', addr, getSize (type), FMT_NON);
++}
++
++/*-----------------------------------------------------------------*/
+ /* printStructInfo - print out structure information               */
+ /*-----------------------------------------------------------------*/
+ static void printStructInfo (structdef *sdef)
+ {
+-  symbol *field = sdef->fields ;
++  symbol *field = completeStruct(sdef)->fields ;
+   int i = 0 ;
+ 
+   while (field)
+@@ -3090,6 +3263,19 @@
+     }
+ }
+ 
++/* the operator of a condition, not the '>' of "->" */
++static char *comparison (char *s)
++{
++  for ( ; *s; s++)
++    {
++      if (s[0] == '-' && s[1] == '>')
++          s++;
++      else if (strchr ("<>=!", *s))
++          return s;
++    }
++  return NULL;
++}
++
+ /*-----------------------------------------------------------------*/
+ /* conditionIsTrue - compare variable with constant value        */
+ /*-----------------------------------------------------------------*/
+@@ -3101,7 +3287,7 @@
+   dup = s = Safe_strdup (s);
+   if ( !( rs = preparePrint (s, cctxt, &fmt, &sym )) || !sym)
+       fmt = 1;
+-  else if (!( s =  strpbrk (rs,"<>=!")))
++  else if (!( s = comparison (rs)))
+       fmt = 1;
+   else
+     {
+@@ -3191,6 +3377,7 @@
+        dsym = setNextItem (dispsymbols))
+     {
+       symbol *sym = symLookup (dsym->name, cctxt);
++      derefs = dsym->derefs;
+       if (sym)
+           printOrSetSymValue (sym, cctxt, 2, dsym->dnum, dsym->fmt,
+                               dsym->rs, NULL, '\0');
+@@ -3218,6 +3405,7 @@
+       dsym->dnum = dnum++ ;
+       dsym->name = sym->name;
+       dsym->fmt  = fmt;
++      dsym->derefs = derefs;
+       dsym->rs   = gc_strdup (rs);
+       addSetHead (&dispsymbols, dsym);
+     }
+@@ -3377,6 +3565,8 @@
+       /* case d) filename:function */
+       if (!applyToSet (functions, funcWithNameModule, bp+1, s, &func))
+           fprintf (stderr, "Function \"%s\" not defined.\n", bp+1);
++      else if (t51mode)
++          clearUSERbp (t51BodyAddr (func, NULL));
+       else
+           clearBPatModLine (mod, func->entryline);
+ 
+@@ -3386,6 +3576,8 @@
+   /* case e) function */
+   if (!applyToSet (functions, funcWithName, s, &func))
+       fprintf (stderr, "Function \"%s\" not defined.\n", s);
++  else if (t51mode)
++      clearUSERbp (t51BodyAddr (func, NULL));
+   else
+       clearBPatModLine (func->mod, func->entryline);
+ 
+@@ -3475,6 +3667,11 @@
+ int cmdUp (char *s, context *cctxt)
+ {
+   s = trim_left (s);
++  if (t51mode)
++    {
++      t51Frame (1, *s ? strtol (s, 0, 10) : 1);
++      return 0;
++    }
+   if ( *s )
+       currentFrame += strtol (s, 0, 10);
+   else
+@@ -3490,6 +3687,11 @@
+ int cmdDown (char *s, context *cctxt)
+ {
+   s = trim_left (s);
++  if (t51mode)
++    {
++      t51Frame (1, *s ? -strtol (s, 0, 10) : -1);
++      return 0;
++    }
+   if ( *s )
+       currentFrame -= strtol (s, 0, 10);
+   else
+@@ -3505,6 +3707,11 @@
+ int cmdFrame (char *s, context *cctxt)
+ {
+   s = trim_left (s);
++  if (t51mode)
++    {
++      t51Frame (!*s, strtol (s, 0, 10));
++      return 0;
++    }
+   if ( *s )
+       currentFrame = strtol (s, 0, 10);
+   printFrame();
+@@ -3516,6 +3723,11 @@
+ /*-----------------------------------------------------------------*/
+ int cmdFinish (char *s, context *ctxt)
+ {
++  if (t51mode)
++    {
++      showfull = 1;
++      return t51Finish ();
++    }
+   if (STACK_EMPTY (callStack))
+     {
+       fprintf (stdout, "The program is not running.\n");
+--- a/debugger/mcs51/sdcdb.c
++++ b/debugger/mcs51/sdcdb.c
+@@ -30,6 +30,7 @@
+ #include "simi.h"
+ #include "break.h"
+ #include "cmd.h"
++#include "t51.h"
+ #include "newalloc.h"
+ #if defined HAVE_LIBREADLINE && HAVE_LIBREADLINE != -1
+ #define HAVE_READLINE_COMPLETITION  1
+@@ -416,6 +417,11 @@
+           bp += 2;
+           currl->line = Safe_malloc(strlen(bp)+1);
+           strcpy(currl->line, bp);
++          trim_right(currl->line);      /* the newline would end up in the module's name */
++          /* functions: G$name$0$0 in the linker's records, G$name$0_0$0
++             in the compiler's; make them equal */
++          while ((bp = strstr(currl->line, "$0_0$")))
++              memmove(bp + 2, bp + 4, strlen(bp + 4) + 1);
+         }
+ 
+       if (!(bp = fgets(buffer, sizeof(buffer), file)))
+@@ -438,7 +444,7 @@
+ {
+   char *dirs , *sdirs;
+   FILE *rfile = NULL;
+-  char buffer[128];
++  char buffer[4096];
+ 
+   /* first try the current directory */
+   if ((rfile = fopen(fname, "r")))
+@@ -459,9 +465,9 @@
+   while (dirs)
+     {
+       if (dirs[strlen(dirs)] == '/')
+-          sprintf(buffer, "%s%s", dirs, fname);
++          snprintf(buffer, sizeof(buffer), "%s%s", dirs, fname);
+       else
+-          sprintf(buffer, "%s/%s", dirs, fname);
++          snprintf(buffer, sizeof(buffer), "%s/%s", dirs, fname);
+       if ((rfile = fopen(buffer, "r")))
+           break;
+       dirs = strtok(NULL, ":");
+@@ -484,7 +490,7 @@
+           *p = '.'; // try again with '_' replaced by '.'
+           if (NULL != (found = searchDirsFname(fname)))
+             return found;
+-          *p = '_'; // not found, restore '_' and try next '_'
++          *p++ = '_'; // not found, restore '_' and try next '_'
+         }
+     }
+   return NULL;
+@@ -497,7 +503,7 @@
+ {
+   char *dirs , *sdirs;
+   FILE *rfile = NULL;
+-  char buffer[128];
++  char buffer[4096];
+ 
+   /* first try the current directory */
+   if ((rfile = fopen(fname, "r")))
+@@ -514,7 +520,7 @@
+   dirs = strtok(dirs, ":");
+   while (dirs)
+     {
+-      sprintf(buffer, "%s/%s", dirs, fname);
++      snprintf(buffer, sizeof(buffer), "%s/%s", dirs, fname);
+       if ((rfile = fopen(buffer, "r")))
+           break;
+       dirs = strtok(NULL, ":");
+@@ -631,7 +637,7 @@
+   exePoint *ep;
+ 
+   // add _main dummy for runtime env
+-  if ((func = needExtraMainFunction()))
++  if (!t51mode && (func = needExtraMainFunction()))
+     {
+       function *func1;
+ 
+@@ -787,7 +793,7 @@
+ int cmdFile (char *s,context *cctxt)
+ {
+   FILE *cdbFile;
+-  char buffer[128];
++  char buffer[4096];
+   char *bp;
+ 
+   s = trim_left(s);
+@@ -798,6 +804,11 @@
+       return 0;
+     }
+ 
++  if (strlen(s) > sizeof(buffer) - 5)
++    {
++      fprintf(stdout, "File name too long\n");
++      return 0;
++    }
+   sprintf(buffer, "%s.cdb", s);
+   /* try creating the cdbfile */
+   if (!(cdbFile = searchDirsFopen(buffer)))
+@@ -845,7 +856,10 @@
+   /* set the break points
+      required by the debugger . i.e. the function entry
+      and function exit break points */
+-  applyToSet(functions, setEntryExitBP);
++  if (t51mode)
++      t51LoadFile(s);
++  else
++      applyToSet(functions, setEntryExitBP);
+ 
+   setMainContext();
+   return 0;
+@@ -970,6 +984,9 @@
+   int i ;
+   int rv = 0 ;
+ 
++  if (t51mode)
++      userinterrupt = 0;        /* a Ctrl-C counts for the command it interrupts */
++
+   /* if nothing & previous command exists then
+      execute the previous command again */
+   if (*s == '\n' && pcmd)
+@@ -1034,6 +1051,11 @@
+ 
+           rv = (*cmdTab[i].cmdfunc)(s + strlen(cmdTab[i].cmd),currCtxt);
+ 
++          if (t51mode && !fullname && showfull && currCtxt && currCtxt->func)
++            {
++              showfull = 0;
++              displayAll(currCtxt);
++            }
+           /* if full name then give the file name & position */
+           if (fullname && showfull && currCtxt && currCtxt->func)
+             {
+@@ -1830,7 +1852,8 @@
+ #endif
+         "-contsim\tContinuous simulation\n"
+         "-q\tIgnored\n"
+-        "-m<model>\tModel string: avr, xa, z80\n"
++        "-m<model>\tModel string: avr, xa, z80, t51 (before the filename)\n"
++        "-port <n>\tTCP port of the simulator (9756)\n"
+         "-z\tAll remaining options are for simulator";
+ 
+   const char *simArgs =
+@@ -1958,6 +1981,19 @@
+                   simArgs[0] = "sxa";
+               else if (strcmp(model_str, "z80") == 0)
+                   simArgs[0] = "sz80";
++              else if (strcmp(model_str, "t51") == 0)
++                {
++                  simArgs[0] = "pdsim51.py";
++                  t51mode = 1;
++                }
++              continue;
++            }
++
++          /* TCP port of the simulator, on 127.0.0.1 */
++          if (strcmp(argv[i], "-port") == 0 && i + 1 < argc)
++            {
++              simPort = atoi(argv[++i]);
++              simArgs[3] = argv[i];
+               continue;
+             }
+ 
+@@ -2059,6 +2095,11 @@
+ static void
+ sigintr(int sig)
+ {
++  if (t51mode)
++    {
++      t51Interrupt();
++      return;
++    }
+   /* may be interrupt from user: stop debugger and also simulator */
+   userinterrupt = 1;
+   if ( !nointerrupt )
+@@ -2103,6 +2144,8 @@
+ 
+ int main ( int argc, char **argv)
+ {
++  setvbuf(stdout, NULL, _IOLBF, BUFSIZ);        /* in order with stderr */
++
+   simArgs[nsimArgs++] = "s51";
+   simArgs[nsimArgs++] = "-P";
+   simArgs[nsimArgs++] = "-r";
+--- a/debugger/mcs51/sdcdb.h
++++ b/debugger/mcs51/sdcdb.h
+@@ -252,6 +252,7 @@
+     char *name;
+     int  dnum;
+     int  fmt;
++    int  derefs;
+     char *rs;
+ } dsymbol;
+ 
+--- a/debugger/mcs51/simi.c
++++ b/debugger/mcs51/simi.c
+@@ -24,6 +24,7 @@
+ #undef DATADIR
+ #include "simi.h"
+ #include "newalloc.h"
++#include "t51.h"
+ 
+ #ifdef _WIN32
+ # include <windows.h>
+@@ -41,6 +42,8 @@
+ #   include <arpa/inet.h>
+ #   include <unistd.h>
+ #   include <sys/ioctl.h>
++#   include <poll.h>
++#   include <errno.h>
+ # else
+ #   error "Cannot build debugger without socket support"
+ # endif
+@@ -62,6 +65,8 @@
+ static char simibuff[MAX_SIM_BUFF];    /* sim buffer       */
+ static char *sbp = simibuff;           /* simulator buffer pointer */
+ char simactive = 0;
++int simPort = 9756;
++char simUnknown = 0;
+ 
+ static memcache_t memCache[NMEM_CACHE];
+ 
+@@ -148,6 +153,44 @@
+   Dprintf(D_simi, ("simi: waitForSim start(%d)\n", timeout_ms));
+   sbp = simibuff;
+ 
++#ifndef _WIN32
++  if (t51mode)
++    {
++      /* every answer ends with the prompt, a 0 byte: read up to it. The time
++         limit (timeout_ms < 0: none, the program runs) is for a dead server. */
++      for (;;)
++        {
++          struct pollfd pfd;
++          int n;
++          while ((ch = fgetc(simin)) > 0)
++            {
++              if (sbp < simibuff + MAX_SIM_BUFF - 1)
++                  *sbp++ = ch;
++            }
++          *sbp = 0;
++          if (ch == 0)
++              break;
++          if (feof(simin))
++            {
++              fprintf(stderr, "sdcdb: the simulator closed the connection\n");
++              simactive = 0;
++              exit(1);
++            }
++          clearerr(simin);
++          pfd.fd = sock;
++          pfd.events = POLLIN;
++          n = poll(&pfd, 1, timeout_ms < 0 ? -1 : 20000 + timeout_ms);
++          if (n == 0 || (n < 0 && errno != EINTR))
++            {
++              fprintf(stderr, "sdcdb: no answer from the simulator\n");
++              exit(1);
++            }
++        }
++      Dprintf(D_simi, ("waitForSim(%d) got[%s]\n", timeout_ms, simibuff));
++      return;
++    }
++#endif
++
+   timeout = clock() + ((timeout_ms * CLOCKS_PER_SEC) / 1000);
+   while (((ch = fgetc(simin)) > 0 ) && (clock() <= timeout))
+     {
+@@ -247,7 +290,7 @@
+   memset(&sin, 0, sizeof(sin));
+   sin.sin_family = AF_INET;
+   sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+-  sin.sin_port = htons(9756);
++  sin.sin_port = htons(simPort);
+ 
+  try_connect:
+   /* connect to the simulator */
+@@ -364,7 +407,7 @@
+   memset(&sin,0,sizeof(sin));
+   sin.sin_family = AF_INET;
+   sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+-  sin.sin_port = htons(9756);
++  sin.sin_port = htons(simPort);
+ 
+  try_connect:
+   /* connect to the simulator */
+@@ -438,6 +481,64 @@
+ }
+ 
+ 
++/*-----------------------------------------------------------------*/
++/* register variables: a symbol in space 'R' has an address >=     */
++/* REGMAP0, its bytes are the entries from there on. The compiler  */
++/* gives any registers in any order, also dpl, dph, b, a.          */
++/*-----------------------------------------------------------------*/
++#define REGMAP0  0x10000
++#define NREGMAP  0x10000
++static struct { unsigned char addr; char space; } regMap[NREGMAP];
++
++unsigned simRegMap (const char *name, int i)
++{
++  static const struct { const char *name; unsigned char addr; } sfr[] = {
++    { "dpl", 0x82 }, { "dph", 0x83 }, { "b", 0xf0 }, { "a", 0xe0 }, { "acc", 0xe0 },
++    { "dpl1", 0x84 }, { "dph1", 0x85 } };
++  static unsigned next = 0;
++  unsigned k;
++
++  if (i == 0)
++    {
++      if (next + 4 >= NREGMAP)
++          next = 0;
++      next += 4;
++    }
++  k = next - 4 + i;
++  regMap[k].space = 'R';
++  regMap[k].addr = 0;
++  if (name[0] == 'r' && isdigit((unsigned char)name[1]))
++      regMap[k].addr = name[1] - '0';
++  else
++    {
++      unsigned j;
++      for (j = 0; j < sizeof(sfr) / sizeof(sfr[0]); j++)
++          if (!strcmp(name, sfr[j].name))
++            {
++              regMap[k].addr = sfr[j].addr;
++              regMap[k].space = 'I';
++            }
++    }
++  return REGMAP0 + next - 4;
++}
++
++/*-----------------------------------------------------------------*/
++/* the program has run, the memory caches are old                  */
++/*-----------------------------------------------------------------*/
++void simInvalidate (void)
++{
++  invalidateCache(XMEM_CACHE);
++  invalidateCache(IMEM_CACHE);
++  invalidateCache(SREG_CACHE);
++}
++
++unsigned int simGetPC (void)
++{
++  sendSim("pc\n");
++  waitForSim(100, NULL);
++  return strtoul(simResponse() + 3, 0, 0);
++}
++
+ static int getMemString(char *buffer, char wrflag,
+                         unsigned int *addr, char mem, unsigned int size )
+ {
+@@ -512,12 +613,20 @@
+ {
+   unsigned int i;
+   char cachenr;
+-  char buffer[40];
++  char buffer[80];
+   char *s;
+ 
+   if ( size <= 0 )
+       return 0;
+ 
++  if ( mem == 'R' && addr >= REGMAP0 )
++    {
++      for ( i = 0 ; i < size ; i++, val >>= 8 )
++          simSetValue (regMap[(addr + i) % NREGMAP].addr,
++                       regMap[(addr + i) % NREGMAP].space, 1, val & 0xff);
++      return 0;
++    }
++
+   cachenr = getMemString(buffer, 1, &addr, mem, size);
+   if ( cachenr < NMEM_CACHE )
+     {
+@@ -542,14 +651,31 @@
+ /*-----------------------------------------------------------------*/
+ unsigned long simGetValue (unsigned int addr,char mem, unsigned int size)
+ {
+-  unsigned int b[4] = {0,0,0,0}; /* can be a max of four bytes long */
++  unsigned int b[8] = {0}; /* size above 4: the first 4 bytes */
+   char cachenr;
+   char buffer[40];
+   char *resp;
+ 
+   if ( size <= 0 )
+       return 0;
++  if ( size > 4 )
++      size = 4;
+ 
++  if ( mem == 'R' && addr >= REGMAP0 )
++    {
++      unsigned int i;
++      char unknown = 0;
++      for ( i = 0 ; i < size ; i++ )
++        {
++          b[i] = simGetValue (regMap[(addr + i) % NREGMAP].addr,
++                              regMap[(addr + i) % NREGMAP].space, 1);
++          unknown |= simUnknown;
++        }
++      simUnknown = unknown;
++      return b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24 ;
++    }
++
++  simUnknown = 0;
+   cachenr = getMemString(buffer, 0, &addr, mem, size);
+ 
+   resp = NULL;
+@@ -597,7 +723,14 @@
+           /* skip white space */
+           resp = trim_left(resp);
+ 
+-          b[i] = strtol(resp,&resp,16);
++          if (*resp == '?')
++            {
++              /* "??": a byte the target does not know */
++              simUnknown = 1;
++              resp += 2;
++            }
++          else
++              b[i] = strtol(resp,&resp,16);
+         }
+     }
+ 
+@@ -614,6 +747,8 @@
+   sprintf(buff, "break 0x%x\n", addr);
+   sendSim(buff);
+   waitForSim(100, NULL);
++  if (t51mode && strstr(simResponse(), "Error"))
++      fputs(simResponse(), stderr);
+ }
+ 
+ /*-----------------------------------------------------------------*/
+@@ -633,12 +768,28 @@
+ /*-----------------------------------------------------------------*/
+ void simLoadFile (char *s)
+ {
+-  char buff[128];
++  char buff[1024];
+ 
++  if (!s || strlen(s) > sizeof(buff) - 12)
++    {
++      fprintf(stderr, "no program file to load\n");
++      return;
++    }
++#ifndef _WIN32
++  if (t51mode && s[0] != '/')
++    {
++      /* the server may have been started in another directory */
++      char *path = realpath(s, NULL);
++      if (path && strlen(path) <= sizeof(buff) - 12)
++          s = path;             /* not freed: once a program file */
++    }
++#endif
+   sprintf(buff, "file \"%s\"\n", s);
+   printf("%s",buff);
+   sendSim(buff);
+   waitForSim(500, NULL);
++  if (t51mode && strstr(simResponse(), "Error"))
++      fputs(simResponse(), stderr);
+ }
+ 
+ /*-----------------------------------------------------------------*/
+--- a/debugger/mcs51/simi.h
++++ b/debugger/mcs51/simi.h
+@@ -60,6 +60,8 @@
+ extern int sock;
+ #endif
+ extern char simactive;
++extern int simPort;
++extern char simUnknown;         /* the last value read holds bytes the target does not know */
+ void  openSimulator (char **,int);
+ void waitForSim(int timeout_ms, char *expect);
+ void  closeSimulator ();
+@@ -70,6 +72,9 @@
+ void  simClearBP (unsigned int);
+ void  simLoadFile(char *);
+ void  simReset ();
++void  simInvalidate (void);
++unsigned int simGetPC (void);
++unsigned simRegMap (const char *, int);
+ char  *simRegs() ;
+ unsigned int simGoTillBp (unsigned int);
+ unsigned long simGetValue (unsigned int ,char , unsigned int );
+--- a/debugger/mcs51/symtab.c
++++ b/debugger/mcs51/symtab.c
+@@ -24,6 +24,8 @@
+ #include "sdcdb.h"
+ #include "symtab.h"
+ #include "newalloc.h"
++#include "simi.h"
++#include "t51.h"
+ 
+ structdef *structWithName (char *);
+ DEFSETFUNC(symWithRName);
+@@ -38,6 +40,19 @@
+   return p;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* parseLevel - <level> or <level>_<sublevel>, as one number       */
++/*-----------------------------------------------------------------*/
++int parseLevel (char *s, char **end)
++{
++  int sub = 0, level = (int)strtol (s, &s, 10);
++
++  if (*s == '_')
++      sub = (int)strtol (s + 1, &s, 10);
++  *end = s;
++  return level * 100 + min (sub, 99);
++}
++
+ /*------------------------------------------------------------------*/
+ /* getSize - returns size of a type chain in bits                   */
+ /*------------------------------------------------------------------*/
+@@ -52,7 +67,7 @@
+       switch (SPEC_NOUN(p)) /* depending on the specifier type */
+         {
+           case V_INT:
+-            return (IS_LONG(p) ? LONGSIZE : ( IS_SHORT(p) ? SHORTSIZE: INTSIZE));
++            return (p->select.s._llong ? 8 : IS_LONG(p) ? LONGSIZE : ( IS_SHORT(p) ? SHORTSIZE: INTSIZE));
+           case V_FLOAT:
+             return FLOATSIZE;
+           case V_CHAR:
+@@ -60,7 +75,7 @@
+           case V_VOID:
+             return 0;
+           case V_STRUCT:
+-            return SPEC_STRUCT(p)->size;
++            return completeStruct(SPEC_STRUCT(p))->size;
+           case V_LABEL:
+             return 0 ;
+           case V_SBIT:
+@@ -73,6 +88,11 @@
+     }
+ 
+   /* this is a specifier  */
++  if (t51mode && IS_PTR(p))
++      /* 4-byte linear data pointers, 3-byte function pointers */
++      return (DCL_TYPE(p) == CPOINTER) ? 3 :
++             (DCL_TYPE(p) == FPOINTER || DCL_TYPE(p) == GPOINTER) ? 4 : 1;
++
+   switch (DCL_TYPE(p))
+     {
+       case FUNCTION:
+@@ -136,7 +156,7 @@
+ 
+   s += 2; /* go past the ({ */
+   /* get the size */
+-  sym->size = (short)strtol (s, &bp, 10);
++  sym->size = (int)strtol (s, &bp, 10);
+   /* bp now points to '}' ... go past it */
+   s = ++bp;
+   while (*s != ')') /* till we reach the end */
+@@ -183,7 +203,9 @@
+               case 'A':
+                 s++;
+                 DCL_TYPE(type) = ARRAY ;
+-                DCL_ELEM(type) = (short)strtol(s,&s,10);
++                DCL_ELEM(type) = (int)strtol(s,&s,10);
++                if (*s == 'd')          /* the compiler writes DA<n>d, */
++                    s++;
+                 break;
+             }
+         }
+@@ -191,13 +213,26 @@
+         {
+           /* is a specifier */
+           type->class = SPECIFIER;
+-          s++;
++          if (*s != ':')        /* a type without a letter: an integer of the symbol's size */
++              s++;
+           switch (*s)
+             {
++              case ':':
++                if (sym->size == 1)
++                    SPEC_NOUN(type) = V_CHAR;
++                else
++                    SPEC_NOUN(type) = V_INT;
++                SPEC_LONG(type) = sym->size == 4;
++                break;
+               case 'L':
+                 SPEC_NOUN(type) = V_INT;
+                 SPEC_LONG(type) = 1;
+                 s++;
++                if (*s == 'L')
++                  {
++                    type->select.s._llong = 1;
++                    s++;
++                  }
+                 break;
+               case 'I':
+                 SPEC_NOUN(type) = V_INT;
+@@ -311,7 +346,7 @@
+ 
+   s++;
+   /* get the level number */
+-  nsym->level = (short)strtol (s, &bp, 10);
++  nsym->level = (short)parseLevel (s, &bp);
+   s = ++bp;
+   /* skip the '$' & get the block number */
+   nsym->block = (short)strtol (s, &bp, 10);
+@@ -333,8 +368,30 @@
+       /* get registeroffset */
+       while (*s && *s != '[')
+           s++;
+-      s++;
+-      if ( *s == 'r' )
++      if (*s)
++          s++;
++      nsym->noloc = (*s == ']');
++      if ( t51mode )
++        {
++          int i = 0;
++          while (*s && *s != ']')
++            {
++              char reg[16];
++              int n = 0;
++              while (*s && *s != ',' && *s != ']')
++                {
++                  if (n < 15)
++                      reg[n++] = *s;
++                  s++;
++                }
++              reg[n] = 0;
++              if (i < 4)
++                  nsym->addr = simRegMap (reg, i++);
++              if (*s == ',')
++                  s++;
++            }
++        }
++      else if ( *s == 'r' )
+         {
+           nsym->addr = strtol(s+1, &s, 10);
+         }
+@@ -391,7 +448,9 @@
+           fields = nsdef->fields = sym;
+       else
+           fields = fields->next = sym;
+-      nsdef->size += sym->size;
++      /* the members of a union overlap */
++      if (offset + sym->size > nsdef->size)
++          nsdef->size = offset + sym->size;
+     }
+ 
+   return nsdef;
+@@ -518,6 +577,24 @@
+ }
+ 
+ /*-----------------------------------------------------------------*/
++/* completeStruct - a module may know only the tag of a structure: */
++/*                  take the members from a module that has them    */
++/*-----------------------------------------------------------------*/
++structdef *completeStruct (structdef *sdef)
++{
++  int i;
++  for (i = 0; !sdef->fields && i < nStructs; i++)
++    {
++      if (structs[i]->fields && strcmp(structs[i]->tag, sdef->tag) == 0)
++        {
++          sdef->fields = structs[i]->fields;
++          sdef->size = structs[i]->size;
++        }
++    }
++  return sdef;
++}
++
++/*-----------------------------------------------------------------*/
+ /* symWithRName - look for symbol with mangled name = parm         */
+ /*-----------------------------------------------------------------*/
+ DEFSETFUNC(symWithRName)
+@@ -581,7 +658,8 @@
+       /* if a symbol was previously found then
+          sure that ones block & level are less
+          then this one */
+-      if (*rsym && (*rsym)->block >= block && (*rsym)->level >= level)
++      if (*rsym && ((*rsym)->level > sym->level ||
++                    ((*rsym)->level == sym->level && (*rsym)->block >= sym->block)))
+           return 0;
+ 
+       *rsym = sym;
+@@ -759,6 +837,7 @@
+ {
+   char mname[128], *bp = mname;
+   int block,level,line;
++  char *e;
+   unsigned int addr;
+   module *mod ;
+ 
+@@ -772,7 +851,10 @@
+   while (*s != '$')
+     s++;
+ 
+-  if (sscanf(s,"$%d$%d$%d:%x", &line,&level,&block,&addr) != 4)
++  if (sscanf(s,"$%d$", &line) != 1 || !(s = strchr(s+1,'$')))
++      return ;
++  level = parseLevel(s+1, &e);
++  if (sscanf(e,"$%d:%x", &block,&addr) != 2)
+       return ;
+ 
+   mod = NULL;
+@@ -786,7 +868,7 @@
+ 
+   line--;
+   /* one line can have more than one address : (for loops !)*/
+-  if (line < mod->ncLines && line > 0 /*&&
++  if (line < mod->ncLines && line >= 0 /*&&
+       ( !mod->cLines[line]->addr ||
+       mod->cLines[line]->level > level )*/ )
+     {
+--- a/debugger/mcs51/symtab.h
++++ b/debugger/mcs51/symtab.h
+@@ -68,6 +68,7 @@
+     unsigned    noun        ;  /* CHAR INT STRUCTURE LABEL   */
+     unsigned    sclass      ;  /* REGISTER,AUTO,FIX,CONSTANT */
+     unsigned    _long : 1   ;  /* 1=long            */
++    unsigned    _llong: 1   ;  /* 1=long long, 8 bytes */
+     unsigned    _short: 1       ;       /* 1=short int    */
+     unsigned _unsigned: 1   ;  /* 1=unsigned, 0=signed       */
+     unsigned   _static: 1   ;  /* 1=static keyword found     */
+@@ -103,7 +104,7 @@
+ 
+ typedef struct declarator {
+     short    dcl_type;     /* POINTER,ARRAY or FUNCTION  */
+-    short    num_elem;     /* # of elems if type==array  */
++    int      num_elem;     /* # of elems if type==array  */
+     short    ptr_const :1;   /* pointer is constant        */
+     short    ptr_volatile:1; /* pointer is volatile        */
+     struct st_link *tspec;     /* pointer type specifier      */
+@@ -127,7 +128,7 @@
+ typedef struct symbol {
+     char     *name               ;
+ 
+-    short    size               ;
++    int      size               ;
+     short    level              ;  /* declration lev,fld offset */
+     short    block              ;  /* sequential block # of defintion */
+     short    isonstack          ;  /* is the variable on stack */
+@@ -142,6 +143,7 @@
+     char     *sname             ;  /* if 'F' or 'L' then scope name */
+     char     *rname             ;  /* real name i.e. mangled beyond recognition */
+     char     addrspace          ;  /* address space designator      */
++    char     noloc              ;  /* the compiler gave no place for it */
+     struct symbol *next         ;
+ } symbol ;
+ 
+@@ -233,6 +235,8 @@
+ #define IS_ISR(x)        (IS_SPEC(x)  && SPEC_INTRTN(x))
+ 
+ 
++int parseLevel (char *, char **);
++structdef *completeStruct (structdef *);
+ symbol *parseSymbol (char *, char **, int);
+ structdef *parseStruct (char *);
+ void parseFunc (char *);
+--- a/debugger/mcs51/t51.c
++++ b/debugger/mcs51/t51.c
+@@ -0,0 +1,872 @@
++/*-------------------------------------------------------------------------
++  t51.c - sdcdb -mt51: banked code, linear data, stack walk, stepping
++
++   Code addresses are linear everywhere: bank << 16 | addr16, the bank being
++   0 below 8000h (common area) and CBL in the window 8000h-FFFFh. The linker
++   already writes them so into the .cdb and the .map.
++
++   Unlike the other targets nothing is hidden in the program: no break points
++   at every function's entry and exit, no shadow of the call stack. The stack
++   is walked when the program has stopped, so only the user's break points
++   (and one temporary one, set by the server) are needed. That is what a
++   debug core with a few hardware break points can do, and it stays right
++   when an RTOS switches stacks.
++
++   The walk: a return address R on the internal stack belongs to a frame only
++   if the code in front of it is the call of this very function, directly
++   or through __sdcc_banked_call, which leaves
++        R.lo R.hi CBL ret.lo ret.hi      (ret = __sdcc_banked_ret)
++   Frames on the external stack are linked by _bpx: __t51_enter stores the
++   caller's _spx and _bpx in the four bytes below the new _bpx.
++
++   This program is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++#include "sdcdb.h"
++#undef DATADIR
++#include "symtab.h"
++#include "simi.h"
++#include "break.h"
++#include "cmd.h"
++#include "newalloc.h"
++#include "t51.h"
++
++int t51mode = 0;
++
++#define SFR_SP    0x81
++#define SFR_CBL   0xa1
++#define SFR_SSEG  0xb5
++#define NOADDR    0xffffffffu
++#define MAXFRAMES 64
++
++/*-----------------------------------------------------------------*/
++/* symbols of the linker map (the library has no debug records)    */
++/*-----------------------------------------------------------------*/
++typedef struct
++{
++  char *name;
++  unsigned addr;
++} mapsym;
++
++static mapsym *codeSyms = NULL;
++static int nCodeSyms = 0;
++static unsigned aBpx, aSpx, aBankedCall, aBankedRet, aEnter, aLeave;
++
++typedef struct
++{
++  function *func;               /* NULL: no debug information */
++  unsigned start;               /* entry of the function or library symbol */
++  const char *name;
++  unsigned pc;
++  int hasBpx;                   /* bpx below is this frame's own */
++  unsigned bpx;
++  unsigned sp;                  /* SP after the return to the caller */
++  int line, block, level;
++} t51frame;
++
++static t51frame frames[MAXFRAMES];
++static int nframes = 0;
++static int cur = 0;             /* the selected frame */
++static int running = 0;
++static int afterCall = 0;       /* stopped right behind a call: the caller saves its
++                                   registers around it, they still hold the callee's */
++
++static int cmpSym (const void *a, const void *b)
++{
++  const mapsym *x = a, *y = b;
++  return x->addr < y->addr ? -1 : x->addr > y->addr;
++}
++
++/*-----------------------------------------------------------------*/
++/* code memory, read in blocks: it does not change while we look   */
++/*-----------------------------------------------------------------*/
++#define CBLK   64
++#define NCBLK  256
++static struct { unsigned tag; unsigned char b[CBLK]; } codeCache[NCBLK];
++
++static unsigned codeByte (unsigned addr)
++{
++  unsigned tag = addr / CBLK;
++  int slot = tag % NCBLK, i = 0;
++
++  if (codeCache[slot].tag != tag + 1)
++    {
++      char buf[60], *s;
++      sprintf (buf, "dump rom 0x%x 0x%x\n", tag * CBLK, tag * CBLK + CBLK - 1);
++      sendSim (buf);
++      waitForSim (100, NULL);
++      for (s = simResponse (); *s && i < CBLK; )
++        {
++          /* 0xADDRESS b b b b b b b b text */
++          int j;
++          strtoul (s, &s, 16);
++          for (j = 0; j < 8 && i < CBLK; j++)
++              codeCache[slot].b[i++] = (unsigned char) strtoul (s, &s, 16);
++          while (*s && *s != '\n')
++              s++;
++          if (*s)
++              s++;
++        }
++      codeCache[slot].tag = (i == CBLK) ? tag + 1 : 0;
++    }
++  return codeCache[slot].b[addr % CBLK];
++}
++
++void t51LoadFile (char *base)
++{
++  char line[512], name[256], *s;
++  int code = 0;
++  FILE *f;
++
++  memset (codeCache, 0, sizeof (codeCache));
++  nCodeSyms = nframes = cur = running = 0;
++  aBpx = aSpx = aBankedCall = aBankedRet = aEnter = aLeave = NOADDR;
++
++  s = Safe_malloc (strlen (base) + 5);
++  sprintf (s, "%s.map", base);
++  f = fopen (s, "r");
++  if (!f)
++    {
++      fprintf (stdout, "Cannot open \"%s\": no stack frames, no library symbols\n", s);
++      Safe_free (s);
++      return;
++    }
++  Safe_free (s);
++  while (fgets (line, sizeof (line), f))
++    {
++      unsigned addr;
++      if (strstr (line, " bytes ("))
++        {
++          /* CABS holds the linker's s_AREA / l_AREA numbers */
++          code = strstr (line, "CODE") && strncmp (line, "CABS", 4);
++          continue;
++        }
++      s = line;
++      if (isalpha ((unsigned char) s[0]) && s[1] == ':')
++          s += 2;
++      if (*s != ' ' || sscanf (s, " %8x %255s", &addr, name) != 2 || strchr (name, '$'))
++          continue;
++      if (!strcmp (name, "_bpx"))
++          aBpx = addr;
++      else if (!strcmp (name, "_spx"))
++          aSpx = addr;
++      if (!code)
++          continue;
++      if (!strcmp (name, "__sdcc_banked_call"))
++          aBankedCall = addr;
++      else if (!strcmp (name, "__sdcc_banked_ret"))
++          aBankedRet = addr;
++      else if (!strcmp (name, "__t51_enter"))
++          aEnter = addr;
++      else if (!strcmp (name, "__t51_leave"))
++          aLeave = addr;
++      codeSyms = Safe_realloc (codeSyms, (nCodeSyms + 1) * sizeof (mapsym));
++      codeSyms[nCodeSyms].name = gc_strdup (name);
++      codeSyms[nCodeSyms++].addr = addr;
++    }
++  fclose (f);
++  qsort (codeSyms, nCodeSyms, sizeof (mapsym), cmpSym);
++}
++
++/*-----------------------------------------------------------------*/
++/* owner - the function or library symbol a code address is in     */
++/*-----------------------------------------------------------------*/
++static void owner (unsigned pc, function **func, const char **name, unsigned *start)
++{
++  function *f;
++  int lo = 0, hi = nCodeSyms;
++
++  *func = NULL;
++  *name = "??";
++  *start = NOADDR;
++  while (lo < hi)
++    {
++      int m = (lo + hi) / 2;
++      if (codeSyms[m].addr <= pc)
++          lo = m + 1;
++      else
++          hi = m;
++    }
++  if (lo && (codeSyms[lo - 1].addr >> 16) == (pc >> 16))
++    {
++      *name = codeSyms[lo - 1].name;
++      *start = codeSyms[lo - 1].addr;
++    }
++  for (f = setFirstItem (functions); f; f = setNextItem (functions))
++    {
++      unsigned a = f->sym->addr;
++      if (f->mod && f->sym->eaddr && a <= pc && (a >> 16) == (pc >> 16) &&
++          (*start == NOADDR || a >= *start))
++        {
++          *func = f;
++          *name = f->sym->name;
++          *start = a;
++        }
++    }
++  /* the trampoline: one unit with two labels */
++  if (*start == aBankedRet)
++    {
++      *start = aBankedCall;
++      *name = "__sdcc_banked_call";
++    }
++}
++
++/*-----------------------------------------------------------------*/
++/* the execution point an address belongs to                       */
++/*-----------------------------------------------------------------*/
++static exePoint *pointAt (function *func, unsigned pc, int exact)
++{
++  exePoint *ep, *best = NULL;
++  for (ep = setFirstItem (func->cfpoints); ep; ep = setNextItem (func->cfpoints))
++    {
++      if (ep->addr <= pc && (!best || ep->addr >= best->addr))
++          best = ep;
++    }
++  return (best && exact && best->addr != pc) ? NULL : best;
++}
++
++/* the address after the function's call of __t51_enter, 0: no frame */
++static unsigned enterRet (function *func)
++{
++  unsigned a;
++  if (aEnter == NOADDR)
++      return 0;
++  for (a = func->sym->addr; a + 3 <= func->sym->eaddr && a < func->sym->addr + 48; a++)
++    {
++      if (codeByte (a) == 0x12 &&
++          (codeByte (a + 1) << 8 | codeByte (a + 2)) == aEnter)
++          return a + 3;
++    }
++  return 0;
++}
++
++unsigned t51BodyAddr (function *func, int *line)
++{
++  exePoint *ep, *best = NULL;
++  for (ep = setFirstItem (func->cfpoints); ep; ep = setNextItem (func->cfpoints))
++    {
++      if (ep->addr > func->sym->addr && (!best || ep->addr < best->addr))
++          best = ep;
++    }
++  if (line)
++      *line = best ? best->line : func->entryline;
++  if (best && best->addr < func->sym->eaddr)
++      return best->addr;
++  /* all on one source line: the frame is there after __t51_enter */
++  return enterRet (func) ? enterRet (func) : func->sym->addr;
++}
++
++unsigned t51LineAddr (module *mod, int line)
++{
++  exePoint *ep;
++  unsigned addr = mod->cLines[line]->addr;
++  for (ep = setFirstItem (mod->cfpoints); ep; ep = setNextItem (mod->cfpoints))
++    {
++      if (ep->line == line && ep->addr < addr)
++          addr = ep->addr;
++    }
++  return addr;
++}
++
++/*-----------------------------------------------------------------*/
++/* does the call in front of return address r go to 'start' ?      */
++/*-----------------------------------------------------------------*/
++static unsigned linear (unsigned a16, unsigned bank)
++{
++  return a16 >= 0x8000 ? (bank << 16) | a16 : a16;
++}
++
++static unsigned callTarget (unsigned r, unsigned bank)
++{
++  unsigned op, pc;
++  if ((r & 0xffff) >= 3 && codeByte (r - 3) == 0x12)
++      return linear (codeByte (r - 2) << 8 | codeByte (r - 1), bank);
++  if ((r & 0xffff) >= 2 && ((op = codeByte (r - 2)) & 0x1f) == 0x11)
++    {
++      pc = r & 0xffff;
++      return linear ((pc & 0xf800) | (op >> 5) << 8 | codeByte (r - 1), bank);
++    }
++  return NOADDR;
++}
++
++static unsigned iram16 (unsigned a)
++{
++  return simGetValue (a, 'B', 2);
++}
++
++static unsigned sseg (void)
++{
++  return simGetValue (SFR_SSEG, 'I', 2);
++}
++
++/*-----------------------------------------------------------------*/
++/* the bounds in which _bpx is the function's own                  */
++/*-----------------------------------------------------------------*/
++static int ownBpx (t51frame *fr, int innermost)
++{
++  unsigned a;
++  if (!fr->func || aBpx == NOADDR || !(a = enterRet (fr->func)))
++      return 0;
++  /* the end record comes right after the call of __t51_leave */
++  return !innermost || (fr->pc >= a && fr->pc < fr->func->sym->eaddr);
++}
++
++static void setLine (t51frame *fr, unsigned pc)
++{
++  exePoint *ep;
++  fr->line = -1;
++  fr->block = fr->level = 0;
++  if (!fr->func)
++      return;
++  /* no line record in front of it: it belongs to the first one */
++  if ((ep = pointAt (fr->func, pc, 0)) || (ep = setFirstItem (fr->func->cfpoints)))
++    {
++      fr->line = ep->line;
++      fr->block = ep->block;
++      /* the function's first line has level 0, its parameters level 1 */
++      fr->level = max (ep->level, 100);
++    }
++}
++
++/*-----------------------------------------------------------------*/
++/* unwind - walk the stack                                         */
++/*-----------------------------------------------------------------*/
++static void unwind (unsigned pc)
++{
++  unsigned sp = simGetValue (SFR_SP, 'I', 1);
++  unsigned bank = simGetValue (SFR_CBL, 'I', 1);
++  unsigned bpx = aBpx == NOADDR ? 0 : iram16 (aBpx);
++  unsigned seg = sseg ();
++
++  nframes = cur = 0;
++  while (nframes < MAXFRAMES)
++    {
++      t51frame *fr = &frames[nframes];
++      int pass, p, found = 0;
++      unsigned next = 0, nsp = 0, nbank = bank;
++
++      fr->pc = pc;
++      owner (pc, &fr->func, &fr->name, &fr->start);
++      setLine (fr, nframes ? pc - 1 : pc);
++      fr->bpx = bpx;
++      /* right above __t51_enter / __t51_leave _bpx may be half changed */
++      fr->hasBpx = !(nframes == 1 && (frames[0].start == aEnter || frames[0].start == aLeave))
++                   && ownBpx (fr, nframes == 0);
++      fr->sp = NOADDR;
++      nframes++;
++      if (fr->hasBpx)
++          bpx = simGetValue (seg * 4096 + ((bpx - 2) & 0xffff), 'A', 2);
++
++      if (fr->func && !strcmp (fr->name, "main"))
++          break;
++
++      /* pass 0: a call of this function; pass 1: a call of any function
++         (reached by a jump from there: a tail call) */
++      for (pass = 0; pass < 2 && !found; pass++)
++        {
++          for (p = (int) sp; p >= 9 && !found; p--)
++            {
++              unsigned r16 = iram16 (p - 1), t, b1 = bank;
++              /* in a trampoline (ours, or a stub "push CBL, mov CBL,#n, lcall")
++                 the caller's bank is pushed right above the return address */
++              if (!fr->func && p + 1 <= (int) sp &&
++                  callTarget (linear (r16, bank), bank) != fr->start)
++                  b1 = simGetValue (p + 1, 'B', 1);
++              if (r16 == aBankedRet && fr->start != aBankedCall)
++                {
++                  unsigned b = simGetValue (p - 2, 'B', 1);
++                  unsigned r = linear (iram16 (p - 4), b);
++                  if (p >= 12 && callTarget (r, b) == aBankedCall)
++                    {
++                      found = 1;
++                      next = r;
++                      nbank = b;
++                      nsp = p - 5;
++                    }
++                  continue;
++                }
++              t = callTarget (linear (r16, b1), b1);
++              if (t == NOADDR && b1 != bank)
++                  t = callTarget (linear (r16, b1 = bank), bank);
++              if (t == NOADDR)
++                  continue;
++              if (pass)
++                {
++                  function *f;
++                  const char *n;
++                  unsigned s;
++                  owner (t, &f, &n, &s);
++                  if (s != t)
++                      continue;
++                }
++              else if (t != fr->start)
++                  continue;
++              found = 1;
++              next = linear (r16, b1);
++              nbank = b1;
++              nsp = p - 2;
++            }
++        }
++      if (!found)
++          break;
++      fr->sp = nsp;
++      sp = nsp;
++      pc = next;
++      bank = nbank;
++    }
++}
++
++/*-----------------------------------------------------------------*/
++/* select - make a frame the current context                       */
++/*-----------------------------------------------------------------*/
++static void selectFrame (int n)
++{
++  t51frame *fr = &frames[n];
++  int line = 0;
++  exePoint *ep;
++
++  cur = n;
++  currCtxt->func = fr->func;
++  currCtxt->addr = fr->pc;
++  currCtxt->modName = fr->func ? fr->func->modName : NULL;
++  currCtxt->cline = fr->line;
++  currCtxt->block = fr->block;
++  currCtxt->level = fr->level;
++  currCtxt->asmline = -1;
++  if (fr->func)
++    {
++      fr->func->laddr = fr->pc;
++      fr->func->lline = fr->line;
++      for (ep = setFirstItem (fr->func->afpoints); ep; ep = setNextItem (fr->func->afpoints))
++        {
++          if (ep->addr <= fr->pc && ep->line >= line)
++              currCtxt->asmline = line = ep->line;
++        }
++    }
++}
++
++int t51Running (void)
++{
++  return running;
++}
++
++int t51RegsValid (void)
++{
++  return cur == 0 && !afterCall;
++}
++
++int t51StackAddr (int offset, unsigned *addr)
++{
++  if (!running || cur >= nframes || !frames[cur].hasBpx)
++      return 0;
++  *addr = sseg () * 4096 + ((frames[cur].bpx + offset) & 0xffff);
++  return 1;
++}
++
++void t51PrintCode (unsigned addr)
++{
++  function *f;
++  const char *name;
++  unsigned start;
++  owner (addr, &f, &name, &start);
++  if (start == NOADDR)
++      return;
++  fprintf (stdout, " <%s", name);
++  if (addr != start)
++      fprintf (stdout, "+%u", addr - start);
++  fprintf (stdout, ">");
++}
++
++static void printLocation (int n)
++{
++  t51frame *fr = &frames[n];
++  if (fr->func)
++      fprintf (stdout, "%s () at %s:%d\n", fr->name, fr->func->mod->c_name, fr->line + 1);
++  else
++      fprintf (stdout, "0x%06x in %s ()\n", fr->pc, fr->name);
++}
++
++static void printSource (int n)
++{
++  t51frame *fr = &frames[n];
++  if (fr->func && fr->line >= 0 && fr->line < fr->func->mod->ncLines)
++      fprintf (stdout, "%d\t%s", fr->line + 1, fr->func->mod->cLines[fr->line]->src);
++}
++
++/*-----------------------------------------------------------------*/
++/* command - move the program; returns why it stopped              */
++/*-----------------------------------------------------------------*/
++enum { W_STEP, W_BREAK, W_USER, W_EXIT, W_ERROR };
++
++static char whyText[200];
++
++/* Ctrl-C: "stop" may go out only while an answer is awaited, else its own
++   answer would be taken for that of the next command */
++static volatile char busy = 0, stopSent = 0;
++
++void t51Interrupt (void)
++{
++  userinterrupt = 1;
++  if (busy && !stopSent)
++    {
++      stopSent = 1;
++      sendSim ("stop\n");
++    }
++}
++
++static int command (char *cmd, unsigned *pc)
++{
++  char *s;
++  int why = W_ERROR;
++
++  simInvalidate ();
++  sendSim (cmd);
++  busy = 1;
++  if (userinterrupt)
++      t51Interrupt ();          /* it came before busy was set */
++  waitForSim (-1, NULL);        /* as long as the program runs */
++  busy = 0;
++  s = simResponse ();
++  if (stopSent)
++    {
++      /* the answer of the stop command */
++      char keep[200];
++      strncpy (keep, s, sizeof (keep) - 1);
++      keep[sizeof (keep) - 1] = 0;
++      waitForSim (100, NULL);
++      strcpy (s, keep);
++      stopSent = 0;
++    }
++  whyText[0] = 0;
++  /* Stop at 0xPC: (step|break|user|exit|error) text */
++  if ((s = strstr (s, "Stop at ")))
++    {
++      *pc = strtoul (s + 8, &s, 16);
++      if ((s = strchr (s, '(')))
++        {
++          char *e = strchr (s, ')');
++          why = !strncmp (s, "(step", 5) ? W_STEP : !strncmp (s, "(break", 6) ? W_BREAK :
++                !strncmp (s, "(user", 5) ? W_USER : !strncmp (s, "(exit", 5) ? W_EXIT : W_ERROR;
++          if (e)
++            {
++              strncpy (whyText, trim_left (e + 1), sizeof (whyText) - 1);
++              trim_right (whyText);
++            }
++        }
++    }
++  else
++    {
++      strncpy (whyText, simResponse (), sizeof (whyText) - 1);
++      *pc = simGetPC ();
++    }
++  if (why != W_STEP)
++      userinterrupt = 0;        /* reported, or overtaken by another stop */
++  return why;
++}
++
++/*-----------------------------------------------------------------*/
++/* stopped - show a stop; 0: a break point that does not apply     */
++/* (condition, ignore count), the program shall go on              */
++/*-----------------------------------------------------------------*/
++static int stopped (int why, unsigned pc, int header)
++{
++  if (why == W_EXIT)
++    {
++      fprintf (stdout, "Program exited with code %s.\n", whyText);
++      running = nframes = 0;
++      return 1;
++    }
++  unwind (pc);
++  selectFrame (0);
++  afterCall = 0;
++  if (why == W_BREAK)
++    {
++      if (frames[0].func)
++          return dispatchCB (pc, currCtxt);
++      fprintf (stdout, "Breakpoint, ");
++      header = 1;
++    }
++  else if (why == W_USER)
++    {
++      fprintf (stdout, "Program interrupted.\n");
++      header = 1;
++    }
++  else if (why == W_ERROR)
++    {
++      fprintf (stdout, "Program stopped: %s\n", whyText);
++      header = 1;
++    }
++  if (header || !frames[0].func)
++      printLocation (0);
++  printSource (0);
++  return 1;
++}
++
++/*-----------------------------------------------------------------*/
++/* runUntil - until addr is reached with SP <= sp, over break      */
++/* points that do not apply. 1: it is, 0: stopped before and shown */
++/*-----------------------------------------------------------------*/
++static int runUntil (unsigned addr, unsigned sp, unsigned *pc)
++{
++  char buf[60];
++  int why;
++  sprintf (buf, "until 0x%x 0x%x\n", addr, sp);
++  for (;;)
++    {
++      why = command (buf, pc);
++      if (why == W_STEP)
++          return 1;
++      if (stopped (why, *pc, 1))
++          return 0;
++      if (*pc == addr && simGetValue (SFR_SP, 'I', 1) <= sp)
++          return 1;             /* a break point right there */
++    }
++}
++
++int t51Continue (void)
++{
++  unsigned pc;
++  int why;
++  if (!running)
++    {
++      fprintf (stdout, "The program is not being run.\n");
++      return 0;
++    }
++  do
++    {
++      why = command ("run\n", &pc);
++    }
++  while (!stopped (why, pc, 1));
++  return 0;
++}
++
++int t51Run (void)
++{
++  simReset ();
++  resetHitCount ();
++  running = 1;
++  return t51Continue ();
++}
++
++/*-----------------------------------------------------------------*/
++/* t51Step - step, next (over), stepi, nexti (insn)                */
++/*-----------------------------------------------------------------*/
++int t51Step (int over, int insn)
++{
++  unsigned pc, op, sp, ret, sp0;
++  function *f, *f0;
++  const char *name;
++  unsigned start;
++  exePoint *ep;
++  int why, l0, probe, left = 0, f0frame;
++
++
++  if (!running)
++    {
++      if (!insn)
++        {
++          fprintf (stdout, "The program is not being run.\n");
++          return 0;
++        }
++      running = 1;              /* stepi from the reset address */
++    }
++  if (insn)
++    {
++      why = command (over ? "next\n" : "step\n", &pc);
++      if (!stopped (why, pc, 0))
++          return 0;
++      if (nframes && frames[0].func)
++        {
++          fprintf (stdout, "0x%06x", pc);
++          t51PrintCode (pc);
++          fprintf (stdout, "\n");
++        }
++      return 0;
++    }
++
++  pc = simGetPC ();
++  unwind (pc);
++  f0 = frames[0].func;
++  l0 = frames[0].line;
++  f0frame = frames[0].sp != NOADDR;
++  sp0 = frames[0].sp;
++  if (!f0)
++    {
++      fprintf (stdout, "No line number information here, running until the caller.\n");
++      return t51Finish ();
++    }
++  for (;;)
++    {
++      op = codeByte (pc);
++      ret = op == 0x12 ? 3 : (op & 0x1f) == 0x11 ? 2 : 0;
++      if (ret && over)
++        {
++          why = W_STEP;
++          if (!runUntil (pc + ret, simGetValue (SFR_SP, 'I', 1), &pc))
++              return 0;
++        }
++      else if (ret)
++        {
++          /* into the call: through the trampoline, but not into the library */
++          ret += pc;
++          sp = simGetValue (SFR_SP, 'I', 1);
++          why = command ("step\n", &pc);
++          for (probe = 0; why == W_STEP && pc != ret; probe++)
++            {
++              owner (pc, &f, &name, &start);
++              if (f && pc == start)
++                {
++                  unsigned body = t51BodyAddr (f, NULL);
++                  if (body == pc || runUntil (body, 0xff, &pc))
++                      stopped (W_STEP, pc, 1);
++                  return 0;
++                }
++              if (probe >= 24 || !strncmp (name, "__t51_", 6))
++                {
++                  if (!runUntil (ret, sp, &pc))
++                      return 0;
++                  break;
++                }
++              why = command ("step\n", &pc);
++            }
++        }
++      else
++        {
++          left = op == 0x22 || op == 0x32;
++          why = command ("step\n", &pc);
++        }
++      if (why != W_STEP)
++        {
++          if (stopped (why, pc, 0))
++              return 0;
++          continue;
++        }
++      if (userinterrupt)
++        {
++          userinterrupt = 0;
++          stopped (W_USER, pc, 1);
++          return 0;
++        }
++      owner (pc, &f, &name, &start);
++      /* back in the caller, through the rest of the trampoline */
++      if (left && f && f0frame && simGetValue (SFR_SP, 'I', 1) == sp0)
++        {
++          stopped (why, pc, 1);
++          afterCall = 1;
++          return 0;
++        }
++      if (!f)
++          continue;
++      ep = pointAt (f, pc, 1);
++      if (ep && (f != f0 || ep->line != l0))
++        {
++          stopped (why, pc, f != f0);
++          return 0;
++        }
++    }
++}
++
++/*-----------------------------------------------------------------*/
++/* t51Finish - run until the selected frame returns                */
++/*-----------------------------------------------------------------*/
++int t51Finish (void)
++{
++  t51frame fr;
++  unsigned pc, ret;
++  int n = cur;
++  st_link *type = NULL;
++
++  if (!running)
++    {
++      fprintf (stdout, "The program is not running.\n");
++      return 0;
++    }
++  unwind (simGetPC ());
++  if (n + 1 >= nframes)
++    {
++      fprintf (stdout, "\"finish\" not meaningful in the outermost frame.\n");
++      selectFrame (n < nframes ? n : 0);
++      return 0;
++    }
++  fr = frames[n];
++  ret = frames[n + 1].pc;
++  if (fr.func && fr.func->sym->type && IS_FUNC (fr.func->sym->type))
++      type = fr.func->sym->type->next;
++  fprintf (stdout, "Run till exit from #%d  0x%08x in %s ()\n", n, fr.pc, fr.name);
++  if (!runUntil (ret, fr.sp, &pc))
++      return 0;
++  stopped (W_STEP, pc, 1);
++  afterCall = 1;
++  if (type && !IS_VOID (type) && !IS_AGGREGATE (type) && getSize (type) <= 4)
++    {
++      fprintf (stdout, "Value returned is ");
++      t51PrintSymValue (type);
++      fprintf (stdout, "\n");
++    }
++  return 0;
++}
++
++/*-----------------------------------------------------------------*/
++/* where, up, down, frame                                          */
++/*-----------------------------------------------------------------*/
++static void printFrameLine (int n)
++{
++  t51frame *fr = &frames[n];
++  fprintf (stdout, "#%d  0x%08x in %s ()", n, fr->pc, fr->name);
++  if (fr->func)
++      fprintf (stdout, " at %s:%d", fr->func->mod->c_name, fr->line + 1);
++  fprintf (stdout, "\n");
++}
++
++void t51Where (void)
++{
++  int i;
++  if (!running || !nframes)
++      fprintf (stdout, "no stack.\n");
++  else
++      for (i = 0; i < nframes; i++)
++          printFrameLine (i);
++}
++
++void t51Frame (int relative, int n)
++{
++  if (!running || !nframes)
++    {
++      fprintf (stdout, "no stack.\n");
++      return;
++    }
++  if (relative)
++      n += cur;
++  if (n < 0)
++    {
++      fprintf (stdout, "Bottom (i.e., innermost) frame selected; you cannot go down.\n");
++      n = 0;
++    }
++  if (n >= nframes)
++    {
++      fprintf (stdout, "Initial frame selected; you cannot go up.\n");
++      n = nframes - 1;
++    }
++  selectFrame (n);
++  printFrameLine (n);
++  if (fullname && frames[n].func)
++      fprintf (stdout, "\032\032%s:%d:1:beg:0x%08x\n",
++               frames[n].func->mod->cfullname, frames[n].line + 1, frames[n].pc);
++  else
++      printSource (n);
++}
++
++/*-----------------------------------------------------------------*/
++/* the registers the 8051 does not have                            */
++/*-----------------------------------------------------------------*/
++void t51PrintRegs (void)
++{
++  fprintf (stdout, "CBL : 0x%02lX  DPTR1: 0x%04lX  DPS: %lu\n",
++           simGetValue (SFR_CBL, 'I', 1), simGetValue (0x84, 'I', 2), simGetValue (0x86, 'I', 1));
++  fprintf (stdout, "DSEG: 0x%04lX  DSEG1: 0x%04lX  SSEG: 0x%04X\n",
++           simGetValue (0xb1, 'I', 2), simGetValue (0xb3, 'I', 2), sseg ());
++  if (aBpx != NOADDR && aSpx != NOADDR)
++      fprintf (stdout, "_spx: 0x%04X  _bpx: 0x%04X\n", iram16 (aSpx), iram16 (aBpx));
++}
+--- a/debugger/mcs51/t51.h
++++ b/debugger/mcs51/t51.h
+@@ -0,0 +1,41 @@
++/*-------------------------------------------------------------------------
++  t51.h - sdcdb -mt51: banked code, linear data, stack walk, stepping
++
++   This program is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++#ifndef T51_H
++#define T51_H
++
++struct st_link;
++
++extern int t51mode;             /* set by the option -mt51 */
++
++void t51LoadFile (char *base);  /* read <base>.map, forget the old state */
++
++int t51Run (void);
++int t51Continue (void);
++int t51Step (int over, int insn);
++int t51Finish (void);
++void t51Where (void);
++void t51Frame (int relative, int n);
++int t51Running (void);
++void t51Interrupt (void);       /* Ctrl-C */
++
++/* address and line of the first statement of a function (after its prologue) */
++unsigned t51BodyAddr (function *func, int *line);
++/* lowest address of a source line, INT_MAX: the line has no code */
++unsigned t51LineAddr (module *mod, int line);
++
++/* linear address of a variable on the external stack of the selected frame */
++int t51StackAddr (int offset, unsigned *addr);
++/* register variables exist only in the innermost frame */
++int t51RegsValid (void);
++
++void t51PrintCode (unsigned addr);      /* <name+offset> of a code address */
++void t51PrintRegs (void);
++void t51PrintSymValue (struct st_link *type);  /* cmd.c: value returned in DPL DPH B A */
++
++#endif
+--- a/src/cdbFile.c
++++ b/src/cdbFile.c
+@@ -491,7 +491,9 @@
+           switch (SPEC_NOUN (type))
+             {
+             case V_INT:
+-              if (IS_LONG (type))
++              if (IS_LONGLONG (type))
++                fprintf (cdbFilePtr, "SLL");
++              else if (IS_LONG (type))
+                 fprintf (cdbFilePtr, "SL");
+               else
+                 fprintf (cdbFilePtr, "SI");
+@@ -505,6 +507,12 @@
+               fprintf (cdbFilePtr, "ST%s", SPEC_STRUCT (type)->tag); 
+               break;
+ 
++            case V_BOOL: fprintf (cdbFilePtr, "SB0$1"); break;
++            case V_BITINT:
++              fprintf (cdbFilePtr, getSize (type) > 4 ? "SLL" : getSize (type) > 2 ? "SL" :
++                       getSize (type) > 1 ? "SI" : "SC");
++              break;
++
+             case V_SBIT: fprintf (cdbFilePtr, "SX"); break;
+             case V_BIT: 
+             case V_BITFIELD: 

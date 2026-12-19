@@ -1,0 +1,3 @@
+# t51_ram: our state field -> the VHDL register; the one array -> IRAMA (IRAMB: equiv_add, run.sh MIRROR)
+st_addr_a_r int_addra_r_i
+_meminst_0_m.mem[] irama

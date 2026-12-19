@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 590" width="1000" height="590" role="img" aria-labelledby="t d" font-family="'Open Sans','Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif">
+<title id="t">Timing of the extension unit</title>
+<desc id="d">A MOVX read over the bus with one wait state, and a 32-bit store through the data channel.</desc>
+<style>
+  .bg{fill:#fdf6e3;stroke:#e4dcc4} .frame{fill:#f7efd9;stroke:#c9bd97;stroke-dasharray:6 4} .card{fill:#fffdf6;stroke:#d9cfb0}
+  .in{fill:#f4ecd6;stroke:#e4dcc4} .t{fill:#073642;font-weight:700} .s{fill:#3c5560} .m{fill:#3c5560;font-family:'DejaVu Sans Mono',Menlo,Consolas,monospace}
+  .l{fill:#1f6fa8;font-weight:600} .n{fill:#586e75;font-style:italic} .w{stroke:#586e75;fill:none;stroke-width:2} .h{fill:#586e75}
+  .a-blue{fill:#1f6fa8} .a-green{fill:#718700} .a-gold{fill:#b58900} .a-violet{fill:#6c71c4} .a-cyan{fill:#1f8f86} .a-red{fill:#c4462f}
+  .k{fill:#fff;font-weight:700}
+  @media (prefers-color-scheme: dark){
+  .bg{fill:#073642;stroke:#0e4552} .frame{fill:#06303b;stroke:#2f6270} .card{fill:#002b36;stroke:#1d5361}
+  .in{fill:#0a3c48;stroke:#1d5361} .t{fill:#eee8d5} .s{fill:#b4c0be} .m{fill:#b4c0be} .l{fill:#57aee8} .n{fill:#93a1a1}
+  .w{stroke:#93a1a1} .h{fill:#93a1a1} .a-blue{fill:#268bd2} .a-green{fill:#859900} }
+</style>
+<defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="h"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" class="h"/></marker></defs>
+<rect x="1" y="1" width="998" height="588" rx="14" class="bg"/>
+<text x="24" y="34" class="t" font-size="15" text-anchor="start">MOVX A,@DPTR from the bus, one wait state</text>
+<path d="M170 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M268 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M366 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M464 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M562 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M660 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M758 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M856 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M954 46V288" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<text x="24" y="63" class="m" font-size="12" text-anchor="start">clk</text>
+<path d="M170 68L170 50L219 50L219 68L268 68" class="w"/>
+<path d="M268 68L268 50L317 50L317 68L366 68" class="w"/>
+<path d="M366 68L366 50L415 50L415 68L464 68" class="w"/>
+<path d="M464 68L464 50L513 50L513 68L562 68" class="w"/>
+<path d="M562 68L562 50L611 50L611 68L660 68" class="w"/>
+<path d="M660 68L660 50L709 50L709 68L758 68" class="w"/>
+<path d="M758 68L758 50L807 50L807 68L856 68" class="w"/>
+<path d="M856 68L856 50L905 50L905 68L954 68" class="w"/>
+<text x="24" y="93" class="m" font-size="12" text-anchor="start">ram_rd</text>
+<path d="M170 98L268 98" class="w"/>
+<path d="M268 98L268 80" class="w"/>
+<path d="M268 80L366 80" class="w"/>
+<path d="M366 80L464 80" class="w"/>
+<path d="M464 80L562 80" class="w"/>
+<path d="M562 80L660 80" class="w"/>
+<path d="M660 80L758 80" class="w"/>
+<path d="M758 80L758 98" class="w"/>
+<path d="M758 98L856 98" class="w"/>
+<path d="M856 98L954 98" class="w"/>
+<text x="24" y="123" class="m" font-size="12" text-anchor="start">ram_addr</text>
+<rect x="270" y="109" width="94" height="20" rx="4" class="in"/>
+<text x="317" y="123" class="m" font-size="11" text-anchor="middle">A</text>
+<rect x="368" y="109" width="94" height="20" rx="4" class="in"/>
+<text x="415" y="123" class="m" font-size="11" text-anchor="middle">A</text>
+<rect x="466" y="109" width="94" height="20" rx="4" class="in"/>
+<text x="513" y="123" class="m" font-size="11" text-anchor="middle">A</text>
+<rect x="564" y="109" width="94" height="20" rx="4" class="in"/>
+<text x="611" y="123" class="m" font-size="11" text-anchor="middle">A</text>
+<rect x="662" y="109" width="94" height="20" rx="4" class="in"/>
+<text x="709" y="123" class="m" font-size="11" text-anchor="middle">A</text>
+<text x="24" y="153" class="m" font-size="12" text-anchor="start">cpu_ready</text>
+<path d="M170 140L268 140" class="w"/>
+<path d="M268 140L268 158" class="w"/>
+<path d="M268 158L366 158" class="w"/>
+<path d="M366 158L464 158" class="w"/>
+<path d="M464 158L562 158" class="w"/>
+<path d="M562 158L660 158" class="w"/>
+<path d="M660 158L660 140" class="w"/>
+<path d="M660 140L758 140" class="w"/>
+<path d="M758 140L856 140" class="w"/>
+<path d="M856 140L954 140" class="w"/>
+<text x="24" y="183" class="m" font-size="12" text-anchor="start">m_htrans</text>
+<rect x="172" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="219" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="270" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="317" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="368" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="415" y="183" class="m" font-size="11" text-anchor="middle">NONSEQ</text>
+<rect x="466" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="513" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="564" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="611" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="662" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="709" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="760" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="807" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="858" y="169" width="94" height="20" rx="4" class="in"/>
+<text x="905" y="183" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<text x="24" y="213" class="m" font-size="12" text-anchor="start">m_haddr</text>
+<rect x="368" y="199" width="94" height="20" rx="4" class="in"/>
+<text x="415" y="213" class="m" font-size="11" text-anchor="middle">base+A</text>
+<text x="24" y="243" class="m" font-size="12" text-anchor="start">m_hready</text>
+<path d="M170 230L268 230" class="w"/>
+<path d="M268 230L366 230" class="w"/>
+<path d="M366 230L464 230" class="w"/>
+<path d="M464 230L464 248" class="w"/>
+<path d="M464 248L562 248" class="w"/>
+<path d="M562 248L562 230" class="w"/>
+<path d="M562 230L660 230" class="w"/>
+<path d="M660 230L758 230" class="w"/>
+<path d="M758 230L856 230" class="w"/>
+<path d="M856 230L954 230" class="w"/>
+<text x="24" y="273" class="m" font-size="12" text-anchor="start">ram_rdata</text>
+<rect x="662" y="259" width="94" height="20" rx="4" class="in"/>
+<text x="709" y="273" class="m" font-size="11" text-anchor="middle">data</text>
+<text x="24" y="318" class="t" font-size="15" text-anchor="start">A write to XCMD: a 32-bit store, one wait state</text>
+<path d="M170 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M268 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M366 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M464 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M562 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M660 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M758 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M856 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<path d="M954 330V572" class="w" stroke-dasharray="2 5" style="stroke-width:1;opacity:.45"/>
+<text x="24" y="347" class="m" font-size="12" text-anchor="start">clk</text>
+<path d="M170 352L170 334L219 334L219 352L268 352" class="w"/>
+<path d="M268 352L268 334L317 334L317 352L366 352" class="w"/>
+<path d="M366 352L366 334L415 334L415 352L464 352" class="w"/>
+<path d="M464 352L464 334L513 334L513 352L562 352" class="w"/>
+<path d="M562 352L562 334L611 334L611 352L660 352" class="w"/>
+<path d="M660 352L660 334L709 334L709 352L758 352" class="w"/>
+<path d="M758 352L758 334L807 334L807 352L856 352" class="w"/>
+<path d="M856 352L856 334L905 334L905 352L954 352" class="w"/>
+<text x="24" y="377" class="m" font-size="12" text-anchor="start">sfr_addr</text>
+<rect x="172" y="363" width="94" height="20" rx="4" class="in"/>
+<text x="219" y="377" class="m" font-size="11" text-anchor="middle">E7h</text>
+<text x="24" y="407" class="m" font-size="12" text-anchor="start">sfr_wr</text>
+<path d="M170 412L268 412" class="w"/>
+<path d="M268 412L268 394" class="w"/>
+<path d="M268 394L366 394" class="w"/>
+<path d="M366 394L366 412" class="w"/>
+<path d="M366 412L464 412" class="w"/>
+<path d="M464 412L562 412" class="w"/>
+<path d="M562 412L660 412" class="w"/>
+<path d="M660 412L758 412" class="w"/>
+<path d="M758 412L856 412" class="w"/>
+<path d="M856 412L954 412" class="w"/>
+<text x="24" y="437" class="m" font-size="12" text-anchor="start">sfr_wdata</text>
+<rect x="270" y="423" width="94" height="20" rx="4" class="in"/>
+<text x="317" y="437" class="m" font-size="11" text-anchor="middle">06h</text>
+<text x="24" y="467" class="m" font-size="12" text-anchor="start">cpu_ready</text>
+<path d="M170 454L268 454" class="w"/>
+<path d="M268 454L268 472" class="w"/>
+<path d="M268 472L366 472" class="w"/>
+<path d="M366 472L464 472" class="w"/>
+<path d="M464 472L562 472" class="w"/>
+<path d="M562 472L660 472" class="w"/>
+<path d="M660 472L758 472" class="w"/>
+<path d="M758 472L758 454" class="w"/>
+<path d="M758 454L856 454" class="w"/>
+<path d="M856 454L954 454" class="w"/>
+<text x="24" y="497" class="m" font-size="12" text-anchor="start">m_htrans</text>
+<rect x="172" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="219" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="270" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="317" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="368" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="415" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="466" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="513" y="497" class="m" font-size="11" text-anchor="middle">NONSEQ</text>
+<rect x="564" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="611" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="662" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="709" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="760" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="807" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<rect x="858" y="483" width="94" height="20" rx="4" class="in"/>
+<text x="905" y="497" class="m" font-size="11" text-anchor="middle">IDLE</text>
+<text x="24" y="527" class="m" font-size="12" text-anchor="start">m_haddr</text>
+<rect x="466" y="513" width="94" height="20" rx="4" class="in"/>
+<text x="513" y="527" class="m" font-size="11" text-anchor="middle">XA</text>
+<text x="24" y="557" class="m" font-size="12" text-anchor="start">m_hwdata</text>
+<rect x="564" y="543" width="94" height="20" rx="4" class="in"/>
+<text x="611" y="557" class="m" font-size="11" text-anchor="middle">XD</text>
+<rect x="662" y="543" width="94" height="20" rx="4" class="in"/>
+<text x="709" y="557" class="m" font-size="11" text-anchor="middle">XD</text>
+</svg>

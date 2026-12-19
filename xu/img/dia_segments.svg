@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" width="1000" height="420" role="img" aria-labelledby="t d" font-family="'Open Sans','Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif">
+<title id="t">How a 16-bit address reaches 256 MB</title>
+<desc id="d">Each access of the 8051 picks a segment register: DSEG, DSEG1 or SSEG for data, CBANK for code. Segment times 4096 plus offset gives the address in DDR3.</desc>
+<style>
+  .bg{fill:#fdf6e3;stroke:#e4dcc4} .frame{fill:#f7efd9;stroke:#c9bd97;stroke-dasharray:6 4} .card{fill:#fffdf6;stroke:#d9cfb0}
+  .in{fill:#f4ecd6;stroke:#e4dcc4} .t{fill:#073642;font-weight:700} .s{fill:#3c5560} .m{fill:#3c5560;font-family:'DejaVu Sans Mono',Menlo,Consolas,monospace}
+  .l{fill:#1f6fa8;font-weight:600} .n{fill:#586e75;font-style:italic} .w{stroke:#586e75;fill:none;stroke-width:2} .h{fill:#586e75}
+  .a-blue{fill:#1f6fa8} .a-green{fill:#718700} .a-gold{fill:#b58900} .a-violet{fill:#6c71c4} .a-cyan{fill:#1f8f86} .a-red{fill:#c4462f}
+  .k{fill:#fff;font-weight:700}
+  @media (prefers-color-scheme: dark){
+  .bg{fill:#073642;stroke:#0e4552} .frame{fill:#06303b;stroke:#2f6270} .card{fill:#002b36;stroke:#1d5361}
+  .in{fill:#0a3c48;stroke:#1d5361} .t{fill:#eee8d5} .s{fill:#b4c0be} .m{fill:#b4c0be} .l{fill:#57aee8} .n{fill:#93a1a1}
+  .w{stroke:#93a1a1} .h{fill:#93a1a1} .a-blue{fill:#268bd2} .a-green{fill:#859900} }
+</style>
+<defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="h"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" class="h"/></marker></defs>
+<rect x="1" y="1" width="998" height="418" rx="14" class="bg"/>
+<text x="24" y="38" class="n" font-size="13.5" text-anchor="start">the 8051 does</text>
+<text x="330" y="38" class="n" font-size="13.5" text-anchor="start">the XU adds</text>
+<text x="478" y="38" class="n" font-size="13.5" text-anchor="start">as Intel&#x27;s</text>
+<text x="552" y="38" class="n" font-size="13.5" text-anchor="start">address</text>
+<rect x="24" y="54" width="250" height="62" rx="10" class="card"/>
+<path d="M34 54h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-blue"/>
+<text x="50" y="80" class="t" font-size="15" text-anchor="start">MOVX @DPTR</text>
+<text x="50" y="102" class="s" font-size="13" text-anchor="start">data pointer 0 selected</text>
+<path d="M276 85L322 85" class="w" marker-end="url(#e)"/>
+<rect x="326" y="70" width="104" height="30" rx="15" class="a-blue"/>
+<text x="378" y="90" class="k" font-size="14" text-anchor="middle">DSEG</text>
+<text x="494" y="90" class="t" font-size="15" text-anchor="start">DS</text>
+<text x="552" y="90" class="m" font-size="13" text-anchor="start">DSEG x 4096 + DPTR</text>
+<rect x="24" y="132" width="250" height="62" rx="10" class="card"/>
+<path d="M34 132h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-cyan"/>
+<text x="50" y="158" class="t" font-size="15" text-anchor="start">MOVX @DPTR</text>
+<text x="50" y="180" class="s" font-size="13" text-anchor="start">data pointer 1 selected</text>
+<path d="M276 163L322 163" class="w" marker-end="url(#e)"/>
+<rect x="326" y="148" width="104" height="30" rx="15" class="a-cyan"/>
+<text x="378" y="168" class="k" font-size="14" text-anchor="middle">DSEG1</text>
+<text x="494" y="168" class="t" font-size="15" text-anchor="start">ES</text>
+<text x="552" y="168" class="m" font-size="13" text-anchor="start">DSEG1 x 4096 + DPTR1</text>
+<rect x="24" y="210" width="250" height="62" rx="10" class="card"/>
+<path d="M34 210h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-violet"/>
+<text x="50" y="236" class="t" font-size="15" text-anchor="start">MOVX @Ri</text>
+<text x="50" y="258" class="s" font-size="13" text-anchor="start">P2 is the high byte</text>
+<path d="M276 241L322 241" class="w" marker-end="url(#e)"/>
+<rect x="326" y="226" width="104" height="30" rx="15" class="a-violet"/>
+<text x="378" y="246" class="k" font-size="14" text-anchor="middle">SSEG</text>
+<text x="494" y="246" class="t" font-size="15" text-anchor="start">SS</text>
+<text x="552" y="246" class="m" font-size="13" text-anchor="start">SSEG x 4096 + P2:Ri</text>
+<rect x="24" y="310" width="250" height="62" rx="10" class="card"/>
+<path d="M34 310h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-gold"/>
+<text x="50" y="336" class="t" font-size="15" text-anchor="start">Code fetch</text>
+<text x="50" y="358" class="s" font-size="13" text-anchor="start">from 8000h to FFFFh</text>
+<path d="M276 341L322 341" class="w" marker-end="url(#e)"/>
+<rect x="326" y="326" width="104" height="30" rx="15" class="a-gold"/>
+<text x="378" y="346" class="k" font-size="14" text-anchor="middle">CBANK</text>
+<text x="494" y="346" class="t" font-size="15" text-anchor="start">CS</text>
+<text x="552" y="346" class="m" font-size="13" text-anchor="start">CBANK x 32 KB + address</text>
+<rect x="800" y="54" width="176" height="218" rx="10" class="card"/>
+<path d="M810 54h4v218h-4a10 10 0 0 1 -10 -10v-198a10 10 0 0 1 10 -10z" class="a-violet"/>
+<text x="826" y="80" class="t" font-size="15" text-anchor="start">DDR3</text>
+<text x="826" y="102" class="s" font-size="12.5" text-anchor="start">256 MB, all of it</text>
+<text x="826" y="121" class="s" font-size="12.5" text-anchor="start">through C pointers</text>
+<text x="826" y="140" class="s" font-size="12.5" text-anchor="start">of 32 bits</text>
+<text x="826" y="159" class="s" font-size="12.5" text-anchor="start"></text>
+<text x="826" y="178" class="s" font-size="12.5" text-anchor="start">the first 16 KB</text>
+<text x="826" y="197" class="s" font-size="12.5" text-anchor="start">are on-chip RAM</text>
+<path d="M764 85L798 85" class="w" marker-end="url(#e)"/>
+<path d="M764 163L798 163" class="w" marker-end="url(#e)"/>
+<path d="M764 241L798 241" class="w" marker-end="url(#e)"/>
+<rect x="800" y="310" width="176" height="62" rx="10" class="card"/>
+<path d="M810 310h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-gold"/>
+<text x="826" y="336" class="t" font-size="15" text-anchor="start">Code bank</text>
+<text x="826" y="358" class="s" font-size="12.5" text-anchor="start">through the cache</text>
+<path d="M764 341L798 341" class="w" marker-end="url(#e)"/>
+<text x="24" y="404" class="n" font-size="13" text-anchor="start">Segment 0 keeps the 64 KB data map of a plain 8051; code below 8000h is always the on-chip common area.</text>
+</svg>

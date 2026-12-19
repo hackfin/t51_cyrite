@@ -1,0 +1,2258 @@
+Subject: [PATCH] sdcc -mt51: wrong-code fixes: bytes 2 and 3 of a return value / first parameter in IRAM bytes instead of B and A, spills, front end and optimizer errors of 4.4.0, struct parameters, 64-bit values, setjmp, startup before all static initialisers; regression suite port
+
+Structure: the ds390 generator uses A and B as scratch in nearly every function; with a call result in
+DPL DPH B A it overwrote operand bytes before reading them.  -mt51 now keeps bytes 2 and 3 in
+__t51_ret2 / __t51_ret3 (direct IRAM bytes, saved by interrupt handlers), so no operand byte is in a
+scratch register.  The errors that stock 4.4.0 has too are fixed for TARGET_IS_T51 only: the output of
+the other ports does not change.  List with reproducers: sw/COMPILER_ISSUES.md, test/c/t_calls.c.
+
+diff --git a/debugger/mcs51/cmd.c b/debugger/mcs51/cmd.c
+index c95c661..fed4232 100644
+--- a/debugger/mcs51/cmd.c
++++ b/debugger/mcs51/cmd.c
+@@ -3148,7 +3148,7 @@ static int printOrSetSymValue (symbol *sym, context *cctxt,
+ /*-----------------------------------------------------------------*/
+ void t51PrintSymValue (st_link *type)
+ {
+-  static const char *regs[] = { "dpl", "dph", "b", "a" };
++  static const char *regs[] = { "dpl", "dph", "ret2", "ret3" };
+   static unsigned addr = 0;
+   int i;
+   if (!addr)
+diff --git a/debugger/mcs51/simi.c b/debugger/mcs51/simi.c
+index 51f164f..606e1a5 100644
+--- a/debugger/mcs51/simi.c
++++ b/debugger/mcs51/simi.c
+@@ -518,6 +518,11 @@ unsigned simRegMap (const char *name, int i)
+               regMap[k].addr = sfr[j].addr;
+               regMap[k].space = 'I';
+             }
++      if (!strcmp(name, "ret2") || !strcmp(name, "ret3"))
++        {
++          regMap[k].addr = t51RetAddr[name[3] - '2'];
++          regMap[k].space = 'B';
++        }
+     }
+   return REGMAP0 + next - 4;
+ }
+diff --git a/debugger/mcs51/simi.h b/debugger/mcs51/simi.h
+index ddfeb0c..065380e 100644
+--- a/debugger/mcs51/simi.h
++++ b/debugger/mcs51/simi.h
+@@ -75,6 +75,7 @@ void  simReset ();
+ void  simInvalidate (void);
+ unsigned int simGetPC (void);
+ unsigned simRegMap (const char *, int);
++extern unsigned t51RetAddr[2];
+ char  *simRegs() ;
+ unsigned int simGoTillBp (unsigned int);
+ unsigned long simGetValue (unsigned int ,char , unsigned int );
+diff --git a/debugger/mcs51/t51.c b/debugger/mcs51/t51.c
+index 2efbdb2..81c3786 100644
+--- a/debugger/mcs51/t51.c
++++ b/debugger/mcs51/t51.c
+@@ -52,6 +52,7 @@ typedef struct
+ 
+ static mapsym *codeSyms = NULL;
+ static int nCodeSyms = 0;
++unsigned t51RetAddr[2];         /* __t51_ret2, __t51_ret3: bytes 2 and 3 of a returned value (IRAM) */
+ static unsigned aBpx, aSpx, aBankedCall, aBankedRet, aEnter, aLeave;
+ 
+ typedef struct
+@@ -152,6 +153,10 @@ void t51LoadFile (char *base)
+           aBpx = addr;
+       else if (!strcmp (name, "_spx"))
+           aSpx = addr;
++      else if (!strcmp (name, "__t51_ret2"))
++          t51RetAddr[0] = addr;
++      else if (!strcmp (name, "__t51_ret3"))
++          t51RetAddr[1] = addr;
+       if (!code)
+           continue;
+       if (!strcmp (name, "__sdcc_banked_call"))
+diff --git a/device/include/setjmp.h b/device/include/setjmp.h
+index 0ede8a4..1134caa 100644
+--- a/device/include/setjmp.h
++++ b/device/include/setjmp.h
+@@ -53,6 +53,8 @@
+ 
+ #if defined (__SDCC_z80) || defined (__SDCC_z180) || defined (__SDCC_r2k) || defined (__SDCC_r2ka) || defined (__SDCC_r3ka) || defined (__SDCC_tlcs90) || defined (__SDCC_ez80_z80) || defined (__SDCC_z80n) || defined(__SDCC_r800)
+ typedef unsigned char jmp_buf[6]; /* 2 for the stack pointer, 2 for the return address, 2 for the frame pointer. */
++#elif defined (__SDCC_t51)
++typedef unsigned char jmp_buf[8]; /* SP, _spx (2), _bpx (2), return address (2), code bank */
+ #elif defined (__SDCC_ds390) || defined (__SDCC_stm8) && defined (__SDCC_MODEL_LARGE)
+ typedef unsigned char jmp_buf[5]; /* 2 for the stack pointer, 3 for the return address. */
+ #elif defined (__SDCC_stm8) || defined (__SDCC_sm83) || defined (__SDCC_hc08) || defined (__SDCC_s08)
+diff --git a/device/lib/_decdptr.c b/device/lib/_decdptr.c
+index 222846b..84636f4 100644
+--- a/device/lib/_decdptr.c
++++ b/device/lib/_decdptr.c
+@@ -39,6 +39,25 @@ __decdptr:
+         orl     dps, #0xc0
+         inc     dptr
+         anl     dps, #0x3f
++#elif defined(__SDCC_t51)
++        ; the DPTR selected by DPS; keeps A and C
++        push    acc
++        mov     a,0x86          ; dps
++        jnz     00002$
++        mov     a,dpl
++        jnz     00001$
++        dec     dph
++00001$:
++        dec     dpl
++        pop     acc
++        ret
++00002$:
++        mov     a,0x84          ; dpl1
++        jnz     00003$
++        dec     0x85            ; dph1
++00003$:
++        dec     0x84
++        pop     acc
+ #else
+         xch     a,dpl
+         jnz     00001$
+diff --git a/device/lib/_mulint.c b/device/lib/_mulint.c
+index 2a8ea6d..7381b5b 100644
+--- a/device/lib/_mulint.c
++++ b/device/lib/_mulint.c
+@@ -36,6 +36,7 @@
+      mcs51 large
+ */
+ 
++#if !defined(__SDCC_t51)   /* -mt51: _mulint in t51/ */
+ #include <sdcc-lib.h>
+ 
+ #if !defined(__SDCC_USE_XSTACK) && !defined(_SDCC_NO_ASM_LIB_FUNCS)
+@@ -251,3 +252,4 @@ _mulint (int a, int b) __SDCC_NONBANKED
+ #endif
+ 
+ #undef _MULINT_ASM
++#endif // __SDCC_t51
+diff --git a/device/lib/_mullong.c b/device/lib/_mullong.c
+index c73f9d5..b3b7706 100644
+--- a/device/lib/_mullong.c
++++ b/device/lib/_mullong.c
+@@ -35,6 +35,7 @@
+      mcs51 small stack-auto
+ */
+ 
++#if !defined(__SDCC_t51)   /* -mt51: _mullong in t51/ */
+ #include <sdcc-lib.h>
+ 
+ #if !defined(__SDCC_USE_XSTACK) && !defined(_SDCC_NO_ASM_LIB_FUNCS)
+@@ -763,3 +764,4 @@ _mullong (long a, long b) __SDCC_NONBANKED
+ #endif
+ 
+ #endif // _MULLONG_ASM
++#endif // __SDCC_t51
+diff --git a/device/lib/_setjmp.c b/device/lib/_setjmp.c
+index 28ee547..6e3e70d 100644
+--- a/device/lib/_setjmp.c
++++ b/device/lib/_setjmp.c
+@@ -26,6 +26,7 @@
+    might be covered by the GNU General Public License.
+ -------------------------------------------------------------------------*/
+ 
++#if !defined(__SDCC_t51)   /* -mt51: __setjmp, longjmp in t51/ */
+ #include <sdcc-lib.h>
+ #define __SDCC_HIDE_LONGJMP
+ #include <setjmp.h>
+@@ -482,3 +483,4 @@ int longjmp (jmp_buf buf, int rv)
+ }
+ 
+ #endif
++#endif // __SDCC_t51
+diff --git a/device/lib/malloc.c b/device/lib/malloc.c
+index 4a6f286..d377339 100644
+--- a/device/lib/malloc.c
++++ b/device/lib/malloc.c
+@@ -50,7 +50,7 @@ header_t *HEAPSPACE __sdcc_heap_free; // First free block, 0 if no free blocks.
+ extern header_t __sdcc_heap;
+ #define HEAP_START &__sdcc_heap
+ 
+-#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
++#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_t51) || defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
+ 
+ extern const unsigned int __sdcc_heap_size;
+ #define HEAP_END (struct header HEAPSPACE *)((char HEAPSPACE *)&__sdcc_heap + (__sdcc_heap_size - 1)) // -1 To be sure that HEAP_END is bigger than HEAP_START.
+@@ -78,7 +78,7 @@ void *malloc(size_t size)
+ 	header_t *h;
+ 	header_t *HEAPSPACE *f;
+ 
+-#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
++#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_t51) || defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
+ 	if(!__sdcc_heap_free)
+ 		__sdcc_heap_init();
+ #endif
+diff --git a/device/lib/realloc.c b/device/lib/realloc.c
+index 41fa494..04edb9a 100644
+--- a/device/lib/realloc.c
++++ b/device/lib/realloc.c
+@@ -65,7 +65,7 @@ void *realloc(void *ptr, size_t size)
+ 	header_t *HEAPSPACE *f, *HEAPSPACE *pf;
+ 	size_t blocksize, oldblocksize, maxblocksize;
+ 
+-#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_hc08) || defined(__SDCC_s08)
++#if defined(__SDCC_mcs51) || defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_t51) || defined(__SDCC_hc08) || defined(__SDCC_s08)
+ 	if(!__sdcc_heap_free)
+ 		__sdcc_heap_init();
+ #endif
+diff --git a/device/lib/t51/Makefile.in b/device/lib/t51/Makefile.in
+index ebacc3c..cd8dc2b 100644
+--- a/device/lib/t51/Makefile.in
++++ b/device/lib/t51/Makefile.in
+@@ -15,7 +15,7 @@ override PORTDIR = ../build/t51
+ 
+ #VERBOSE = --verbose
+ 
+-OBJECTS = t51rt.rel t51divab.rel t51stack.rel t51bank.rel t51mem.rel
++OBJECTS = t51rt.rel t51divab.rel t51stack.rel t51bank.rel t51mem.rel t51mul.rel t51setjmp.rel
+ 
+ SOURCES = $(patsubst %.rel,%.c,$(OBJECTS))
+ 
+diff --git a/device/lib/t51/t51mem.c b/device/lib/t51/t51mem.c
+index 432e20f..d58012e 100644
+--- a/device/lib/t51/t51mem.c
++++ b/device/lib/t51/t51mem.c
+@@ -1,7 +1,7 @@
+ /*-------------------------------------------------------------------------
+    t51mem.c - -mt51: __memcpy over the two data pointers
+ 
+-   dst (4-byte linear) arrives in dpl,dph,b,a; src and n were pushed onto the
++   dst (4-byte linear) arrives in dpl,dph,__t51_ret2,__t51_ret3; src and n were pushed onto the
+    external stack by the caller (n first, then src), the function is naked
+    (no frame): n at _spx-6, src at _spx-4.
+ 
+@@ -25,8 +25,8 @@ void *__memcpy (void *dst, const void *src, size_t n) __naked
+   __asm
+ 	mov	r2,dpl			; dst, also the return value
+ 	mov	r3,dph
+-	mov	r4,b
+-	mov	r5,a
++	mov	r4,__t51_ret2		; (both bytes stay there for the return)
++	mov	r5,__t51_ret3
+ 	; r0/p2 -> n (spx - 6)
+ 	mov	a,_spx
+ 	clr	c
+@@ -162,8 +162,6 @@ void *__memcpy (void *dst, const void *src, size_t n) __naked
+ 00080$:
+ 	mov	dpl,r2
+ 	mov	dph,r3
+-	mov	b,r4
+-	mov	a,r5
+ 	ret
+ 00090$:
+ 	; r0 += 1 within the external stack (page carry into p2)
+diff --git a/device/lib/t51/t51mul.c b/device/lib/t51/t51mul.c
+new file mode 100644
+index 0000000..588044a
+--- /dev/null
++++ b/device/lib/t51/t51mul.c
+@@ -0,0 +1,144 @@
++/*-------------------------------------------------------------------------
++   t51mul.c - -mt51: __mulint (16 x 16 -> 16) and __mullong (32 x 32 -> 32)
++
++   The first factor a arrives in dpl, dph (,__t51_ret2, __t51_ret3), the second
++   one, b, was pushed onto the external stack; its bytes may lie on two pages.
++   The result is returned where a came in. Uses r0 to r7, A, B, P2, PSW.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version (with the SDCC library exception).
++-------------------------------------------------------------------------*/
++
++void _t51_mul_dummy (void) __naked
++{
++  __asm
++	.globl	__mulint
++	.globl	__mullong
++__mulint:
++	mov	a,_spx			; p2:r0 -> b = _spx - 2
++	add	a,#0xfe
++	mov	r0,a
++	mov	a,(_spx + 1)
++	addc	a,#0xff
++	mov	p2,a
++	movx	a,@r0
++	mov	r2,a			; b0
++	lcall	__t51_xnext
++	mov	r3,a			; b1
++	mov	a,dpl
++	mov	b,r2
++	mul	ab			; a0 * b0
++	mov	r6,a
++	mov	r7,b
++	mov	a,dpl
++	mov	b,r3
++	mul	ab			; a0 * b1
++	add	a,r7
++	mov	r7,a
++	mov	a,dph
++	mov	b,r2
++	mul	ab			; a1 * b0
++	add	a,r7
++	mov	dph,a
++	mov	dpl,r6
++	ret
++
++__mullong:
++	mov	a,_spx			; p2:r0 -> b = _spx - 4
++	add	a,#0xfc
++	mov	r0,a
++	mov	a,(_spx + 1)
++	addc	a,#0xff
++	mov	p2,a
++	movx	a,@r0
++	mov	r2,a			; b0 .. b3 in r2 .. r5
++	lcall	__t51_xnext
++	mov	r3,a
++	lcall	__t51_xnext
++	mov	r4,a
++	lcall	__t51_xnext
++	mov	r5,a
++	; product bytes: r6, r7, r1, r0
++	mov	a,dpl
++	mov	b,r2
++	mul	ab			; a0 * b0
++	mov	r6,a
++	mov	r7,b
++	mov	a,dpl
++	mov	b,r3
++	mul	ab			; a0 * b1
++	add	a,r7
++	mov	r7,a
++	clr	a
++	addc	a,b
++	mov	r1,a
++	mov	a,dph
++	mov	b,r2
++	mul	ab			; a1 * b0
++	add	a,r7
++	mov	r7,a
++	mov	a,b
++	addc	a,r1
++	mov	r1,a
++	clr	a
++	rlc	a
++	mov	r0,a
++	mov	a,dpl
++	mov	b,r4
++	mul	ab			; a0 * b2
++	add	a,r1
++	mov	r1,a
++	mov	a,b
++	addc	a,r0
++	mov	r0,a
++	mov	a,dph
++	mov	b,r3
++	mul	ab			; a1 * b1
++	add	a,r1
++	mov	r1,a
++	mov	a,b
++	addc	a,r0
++	mov	r0,a
++	mov	a,__t51_ret2
++	mov	b,r2
++	mul	ab			; a2 * b0
++	add	a,r1
++	mov	r1,a
++	mov	a,b
++	addc	a,r0
++	mov	r0,a
++	mov	a,dpl
++	mov	b,r5
++	mul	ab			; a0 * b3
++	add	a,r0
++	mov	r0,a
++	mov	a,dph
++	mov	b,r4
++	mul	ab			; a1 * b2
++	add	a,r0
++	mov	r0,a
++	mov	a,__t51_ret2
++	mov	b,r3
++	mul	ab			; a2 * b1
++	add	a,r0
++	mov	r0,a
++	mov	a,__t51_ret3
++	mov	b,r2
++	mul	ab			; a3 * b0
++	add	a,r0
++	mov	__t51_ret3,a
++	mov	__t51_ret2,r1
++	mov	dph,r7
++	mov	dpl,r6
++	ret
++__t51_xnext:					; A = the next byte of the external stack
++	inc	r0
++	cjne	r0,#0,00001$
++	inc	p2
++00001$:
++	movx	a,@r0
++	ret
++  __endasm;
++}
+diff --git a/device/lib/t51/t51rt.c b/device/lib/t51/t51rt.c
+index a8561df..20c8108 100644
+--- a/device/lib/t51/t51rt.c
++++ b/device/lib/t51/t51rt.c
+@@ -20,3 +20,9 @@ __data unsigned char _t51_p2r1;
+ 
+ /* Scratch byte in place of the DS390 acc1 register. */
+ __data unsigned char _t51_acc1;
++
++/* Bytes 2 and 3 of a return value and of the first parameter; bytes 0 and 1
++   are in DPL and DPH, bytes 4 to 7 of a 64-bit value in r4 to r7. An
++   interrupt handler saves both. */
++__data unsigned char _t51_ret2;
++__data unsigned char _t51_ret3;
+diff --git a/device/lib/t51/t51setjmp.c b/device/lib/t51/t51setjmp.c
+new file mode 100644
+index 0000000..cd09b05
+--- /dev/null
++++ b/device/lib/t51/t51setjmp.c
+@@ -0,0 +1,128 @@
++/*-------------------------------------------------------------------------
++   t51setjmp.c - -mt51: setjmp / longjmp
++
++   jmp_buf: SP, _spx (2), _bpx (2), return address (high, low), code bank CBL.
++   The live part of both stacks lies below the saved pointers and stays as it is.
++   SSEG is not saved: a longjmp stays on the external stack of its setjmp.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version (with the SDCC library exception).
++-------------------------------------------------------------------------*/
++
++void _t51_setjmp_dummy (void) __naked
++{
++  __asm
++	.globl	___setjmp
++	.globl	_longjmp
++___setjmp:
++	lcall	__t51_lsplit			; DSEG, DPTR = buf
++	mov	r0,sp
++	mov	a,r0
++	movx	@dptr,a
++	inc	dptr
++	mov	a,_spx
++	movx	@dptr,a
++	inc	dptr
++	mov	a,(_spx + 1)
++	movx	@dptr,a
++	inc	dptr
++	mov	a,_bpx
++	movx	@dptr,a
++	inc	dptr
++	mov	a,(_bpx + 1)
++	movx	@dptr,a
++	inc	dptr
++	mov	a,@r0			; the return address
++	movx	@dptr,a
++	inc	dptr
++	dec	r0
++	mov	a,@r0
++	movx	@dptr,a
++	inc	dptr
++	mov	a,0xa1			; CBL
++	movx	@dptr,a
++	clr	a
++	mov	0xb1,a			; DSEG = 0
++	mov	0xb2,a
++	mov	dpl,a
++	mov	dph,a
++	ret
++
++_longjmp:
++	mov	a,_spx			; rv = the two bytes below _spx
++	add	a,#0xfe
++	mov	r0,a
++	mov	a,(_spx + 1)
++	addc	a,#0xff
++	mov	p2,a
++	movx	a,@r0
++	mov	r6,a
++	inc	r0
++	cjne	r0,#0,00001$
++	inc	p2
++00001$:
++	movx	a,@r0
++	mov	r7,a
++	orl	a,r6
++	jnz	00002$
++	mov	r6,#1			; rv = 0 returns 1
++00002$:
++	lcall	__t51_lsplit
++	movx	a,@dptr
++	mov	sp,a
++	mov	r0,a
++	inc	dptr
++	movx	a,@dptr
++	mov	r5,a
++	inc	dptr
++	movx	a,@dptr
++	mov	_spx,r5			; shrinks: low byte first
++	mov	(_spx + 1),a
++	inc	dptr
++	movx	a,@dptr
++	mov	_bpx,a
++	inc	dptr
++	movx	a,@dptr
++	mov	(_bpx + 1),a
++	inc	dptr
++	movx	a,@dptr
++	mov	@r0,a
++	inc	dptr
++	dec	r0
++	movx	a,@dptr
++	mov	@r0,a
++	inc	dptr
++	movx	a,@dptr
++	mov	0xa1,a
++	clr	a
++	mov	0xb1,a
++	mov	0xb2,a
++	mov	dpl,r6
++	mov	dph,r7
++	ret
++
++__t51_lsplit:					; split the linear pointer (dpl, dph, ret2, ret3)
++	mov	a,dph
++	swap	a
++	anl	a,#0x0f
++	mov	r2,a
++	mov	a,__t51_ret2
++	swap	a
++	mov	r3,a
++	anl	a,#0xf0
++	orl	a,r2
++	mov	0xb1,a			; dsegl
++	mov	a,r3
++	anl	a,#0x0f
++	mov	r2,a
++	mov	a,__t51_ret3
++	swap	a
++	anl	a,#0xf0
++	orl	a,r2
++	mov	0xb2,a			; dsegh
++	anl	dph,#0x0f
++	ret
++  __endasm;
++}
+diff --git a/src/SDCC.y b/src/SDCC.y
+index 5e047c2..d4ae098 100644
+--- a/src/SDCC.y
++++ b/src/SDCC.y
+@@ -1116,7 +1116,7 @@ type_qualifier
+                }
+    | PDATA     {
+                   $$ = newLink (SPECIFIER);
+-                  SPEC_SCLS($$) = S_PDATA;
++                  SPEC_SCLS($$) = TARGET_IS_T51 ? S_XDATA : S_PDATA; /* -mt51: MOVX @Ri is the external stack, there is no paged data */
+                }
+    ;
+ 
+diff --git a/src/SDCCast.c b/src/SDCCast.c
+index e2010b6..61fafbd 100644
+--- a/src/SDCCast.c
++++ b/src/SDCCast.c
+@@ -1662,8 +1662,8 @@ stringToSymbol (value *val)
+   set *sp;
+   unsigned int size;
+ 
+-  // have we heard this before?
+-  for (sp = statsg->syms; sp; sp = sp->next)
++  // have we heard this before?  (-mt51: string literals are in xidata, not in the code segment)
++  for (sp = TARGET_IS_T51 ? xidata->syms : statsg->syms; sp; sp = sp->next)
+     {
+       sym = sp->item;
+       size = getSize (sym->type);
+@@ -1705,7 +1705,7 @@ stringToSymbol (value *val)
+     {
+       defaultOClass (sym);
+       addSet (&strSym, sym);
+-      addSet (&statsg->syms, sym);
++      addSet (TARGET_IS_T51 ? &xidata->syms : &statsg->syms, sym);
+     }
+   sym->ival = NULL;
+   return symbolVal (sym);
+@@ -3892,7 +3892,9 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
+ 
+           /* if right is a literal and has the same size with left, 
+              then also sync their signedness to avoid unnecessary cast */
+-          if (IS_LITERAL (RTYPE (tree)) && getSize (RTYPE (tree)) == getSize (LTYPE (tree)))
++          if (IS_LITERAL (RTYPE (tree)) && getSize (RTYPE (tree)) == getSize (LTYPE (tree)) &&
++            /* not an unsigned literal with a signed int: the result is unsigned then, (i & 0xff00u) >> 8 */
++            !(TARGET_IS_T51 && SPEC_USIGN (RETYPE (tree)) && !SPEC_USIGN (LETYPE (tree)) && !IS_CHAR (LETYPE (tree))))
+             SPEC_USIGN (RTYPE (tree)) = SPEC_USIGN (LTYPE (tree));
+ 
+           TRVAL (tree) = LRVAL (tree) = RRVAL (tree) = 1;
+@@ -4145,7 +4147,9 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
+ 
+       /* if right is a literal and has the same size with left, 
+          then also sync their signedness to avoid unnecessary cast */
+-      if (IS_LITERAL (RTYPE (tree)) && getSize (RTYPE (tree)) == getSize (LTYPE (tree)))
++      if (IS_LITERAL (RTYPE (tree)) && getSize (RTYPE (tree)) == getSize (LTYPE (tree)) &&
++        /* not an unsigned literal with a signed int: the result is unsigned then, (i & 0xff00u) >> 8 */
++        !(TARGET_IS_T51 && SPEC_USIGN (RETYPE (tree)) && !SPEC_USIGN (LETYPE (tree)) && !IS_CHAR (LETYPE (tree))))
+         SPEC_USIGN (RTYPE (tree)) = SPEC_USIGN (LTYPE (tree));
+ 
+       TRVAL (tree) = LRVAL (tree) = RRVAL (tree) = 1;
+@@ -4822,6 +4826,14 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
+               tree->right->opval.val = valZeroResultFromOp(LTYPE (tree), RTYPE (tree), tree->opval.op, reduceTypeAllowed);
+               tree->opval.op = ',';
+               TETYPE (tree) = TTYPE (tree) = tree->right->opval.val->type;
++              if (TARGET_IS_T51 && IS_SPEC (TTYPE (tree)))
++                {
++                  /* the type of "x, 0" is not a literal: the parent node would take the comma
++                     expression for the constant and read its value (crash) */
++                  TETYPE (tree) = TTYPE (tree) = copyLinkChain (TTYPE (tree));
++                  SPEC_SCLS (TETYPE (tree)) = S_REGISTER;
++                  SPEC_CONST (TETYPE (tree)) = 0;
++                }
+               return tree;
+             }
+         }
+diff --git a/src/SDCCcse.c b/src/SDCCcse.c
+index 0f1dc9c..2cc3f01 100644
+--- a/src/SDCCcse.c
++++ b/src/SDCCcse.c
+@@ -1586,6 +1586,26 @@ algebraicOpts (iCode * ic, eBBlock * ebp)
+   return;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* typedLiteral - algebraicOpts turns x - x, x ^ x, x == x ... into */
++/* an assignment of an int literal. Later passes take the operand   */
++/* size from the literal (a 4-byte parameter was pushed as 2 bytes, */
++/* a 4-byte return value lost its upper half): give it the type of  */
++/* the result. -mt51 only, the other ports keep their output.       */
++/*-----------------------------------------------------------------*/
++static void
++typedLiteral (iCode * ic)
++{
++  sym_link *rtype;
++
++  if (!TARGET_IS_T51 || ic->op != '=' || POINTER_SET (ic) || !IC_RESULT (ic) || !IC_RIGHT (ic) || !IS_OP_LITERAL (IC_RIGHT (ic)))
++    return;
++  rtype = operandType (IC_RESULT (ic));
++  if (IS_INTEGRAL (rtype) && !IS_BITVAR (getSpec (rtype)) && IS_INTEGRAL (operandType (IC_RIGHT (ic))) &&
++      getSize (rtype) != getSize (operandType (IC_RIGHT (ic))))
++    IC_RIGHT (ic) = operandFromTypedLit (rtype, operandLitValueUll (IC_RIGHT (ic)));
++}
++
+ #define OTHERS_PARM(s) (s->_isparm && !s->ismyparm)
+ /*-----------------------------------------------------------------*/
+ /* updateSpillLocation - keeps track of register spill location    */
+@@ -1937,7 +1957,12 @@ constFold (iCode * ic, set * cseSet)
+   /* it is if the operations are the same */
+   /* the literal parts need to be added  */
+   IC_LEFT (ic) = operandFromOperand (IC_LEFT (dic));
+-  if (ic->op == dic->op)
++  if (TARGET_IS_T51 && IS_INTEGRAL (operandType (IC_RESULT (ic))) && !IS_BITVAR (getSpec (operandType (IC_RESULT (ic)))))
++    {
++      unsigned long long l1 = operandLitValueUll (IC_RIGHT (ic)), l2 = operandLitValueUll (IC_RIGHT (dic));
++      IC_RIGHT (ic) = operandFromTypedLit (operandType (IC_RESULT (ic)), ic->op == dic->op ? l1 + l2 : l1 - l2);
++    }
++  else if (ic->op == dic->op)
+     IC_RIGHT (ic) = operandFromLit (operandLitValue (IC_RIGHT (ic)) +
+                                     operandLitValue (IC_RIGHT (dic)));
+   else
+@@ -2348,6 +2373,7 @@ cseBBlock (eBBlock * ebb, int computeOnly, ebbIndex * ebbi)
+         {
+           /* do some algebraic optimizations if possible */
+           algebraicOpts (ic, ebb);
++          typedLiteral (ic);
+           while (constFold (ic, cseSet));
+           while (boolCast (ic, cseSet));
+         }
+@@ -2501,6 +2527,7 @@ cseBBlock (eBBlock * ebb, int computeOnly, ebbIndex * ebbi)
+       if (!computeOnly && change)
+         {
+           algebraicOpts (ic, ebb);
++          typedLiteral (ic);
+           while (constFold (ic, cseSet));
+           while (boolCast (ic, cseSet));
+         }
+diff --git a/src/SDCCgenconstprop.cc b/src/SDCCgenconstprop.cc
+index d0795f4..5c00c96 100644
+--- a/src/SDCCgenconstprop.cc
++++ b/src/SDCCgenconstprop.cc
+@@ -58,6 +58,10 @@ struct valinfos
+   std::map <int, struct valinfo> map;
+ };
+ 
++/* Errors of the 4.4.0 analysis that gave wrong code; fixed for -mt51 only, the other
++   ports keep the output of stock 4.4.0. */
++#define GCP_FIX TARGET_IS_T51
++
+ struct cfg_genconstprop_node
+ {
+   iCode *ic;
+@@ -368,7 +372,9 @@ valinfoPlus (struct valinfo *result, sym_link *resulttype, const struct valinfo
+       result->nothing = left.nothing || right.nothing;
+       auto min = left.min + right.min;
+       auto max = left.max + right.max;
+-      if (result->anything || min >= result->min && max <= result->max)
++      if (GCP_FIX && result->anything && (!IS_INTEGRAL (resulttype) || IS_UNSIGNED (resulttype) && min < 0))
++        ;
++      else if (result->anything || min >= result->min && max <= result->max)
+         {
+           result->anything = false;
+           result->min = min;
+@@ -440,7 +446,9 @@ valinfoMinus (struct valinfo *result, sym_link *resulttype, const struct valinfo
+       result->nothing = left.nothing || right.nothing;
+       auto min = left.min - right.max;
+       auto max = left.max - right.min;
+-      if (result->anything || min >= result->min && max <= result->max)
++      if (GCP_FIX && result->anything && (!IS_INTEGRAL (resulttype) || IS_UNSIGNED (resulttype) && min < 0))
++        ;
++      else if (result->anything || min >= result->min && max <= result->max)
+         {
+           result->anything = false;
+           result->min = min;
+@@ -501,7 +509,7 @@ valinfoMod (struct valinfo *result, const struct valinfo &left, const struct val
+       result->min = std::min (left.min, 0ll);
+       result->max = std::max (left.max, 0ll);
+     }
+-  if (!left.anything && !right.anything && left.min >= 0 && right.min >= 0 && right.max <= result->max);
++  if (!left.anything && !right.anything && left.min >= 0 && right.min >= 0 && right.max <= result->max || !GCP_FIX) // 4.4.0 had a stray ; here
+     result->max = right.max - 1;
+ }
+ 
+@@ -536,6 +544,8 @@ valinfoAnd (struct valinfo *result, sym_link *resulttype, const struct valinfo &
+   if (!left.anything && !right.anything &&
+     (left.min >= 0 || right.min >= 0))
+     {
++      if (GCP_FIX && result->anything) // 64 bits: min and max are not set.
++        result->max = (left.min >= 0) ? left.max : right.max;
+       result->anything = false;
+       result->nothing = left.nothing || right.nothing;
+       result->min = 0;
+@@ -599,6 +609,8 @@ valinfoLeft (struct valinfo *result, const struct valinfo &left, const struct va
+         }
+       rv.knownbitsmask = (left.knownbitsmask << right.max) | ~(~0ull << right.max);
+       rv.knownbits = left.knownbits << right.max;
++      if (GCP_FIX && !result->anything && (rv.min < result->min || rv.max > result->max)) // Bits are shifted out of the result.
++        return;
+       *result = rv;
+     }
+ }
+@@ -609,6 +621,8 @@ valinfoRight (struct valinfo *result, const struct valinfo &left, const struct v
+   if (!left.anything && !right.anything &&
+     left.min >= 0 && right.min >= 0 && right.min <= 60)
+     {
++      if (GCP_FIX && result->anything) // 64 bits: min and max are not set.
++        result->max = LLONG_MAX;
+       result->anything = false;
+       result->nothing = left.nothing || right.nothing;
+       result->min = 0;
+@@ -708,7 +722,8 @@ recompute_node (cfg_t &G, unsigned int i, ebbIndex *ebbi, std::pair<std::queue<u
+               todo.second.insert (boost::target(*out, G));
+             }
+         }
+-      if (ic->op == IFX && bitVectnBitsOn (OP_DEFS (ic->left)) == 1) // Propagate some info on the condition into the branches.
++      if (ic->op == IFX && bitVectnBitsOn (OP_DEFS (ic->left)) == 1 && // Propagate some info on the condition into the branches.
++        !(GCP_FIX && hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (ic->left))) != (void *)ic->prev)) // The compared value could have changed since.
+         {
+           iCode *cic = (iCode *)hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (ic->left)));
+           struct valinfo v = getOperandValinfo (ic, cic->left);
+@@ -764,7 +779,12 @@ recompute_node (cfg_t &G, unsigned int i, ebbIndex *ebbi, std::pair<std::queue<u
+ #endif
+ 
+       if (!localchange) // Input didn't change. No need to recompute result.
+-        resultsym = 0;
++        {
++          // The assignment above removed the result from the out edge; a successor that has not been processed yet would never see it.
++          if (GCP_FIX && resultsym && ic->resultvalinfo)
++            G[*out].map[resultsym->key] = *ic->resultvalinfo;
++          resultsym = 0;
++        }
+       else if (end_it_quickly) // Just use the very rough approximation from the type info only to speed up analysis.
+         ;
+       else if (IS_OP_VOLATILE (IC_RESULT (ic))) // No point trying to find out what we write to a volatile operand. At the next use, it could be anything, anyway.
+@@ -947,7 +967,7 @@ optimizeValinfoConst (iCode *sic)
+           operand *result = IC_RESULT (ic);
+           const valinfo vleft = getOperandValinfo (ic, left);
+           const valinfo vright = getOperandValinfo (ic, right);
+-          if (ic->resultvalinfo && !ic->resultvalinfo->anything && ic->resultvalinfo->min == ic->resultvalinfo->max &&
++          if (ic->resultvalinfo && !ic->resultvalinfo->anything && !(GCP_FIX && ic->resultvalinfo->nothing) && ic->resultvalinfo->min == ic->resultvalinfo->max &&
+             !(ic->op == '=' && IS_OP_LITERAL (right)) && !POINTER_SET (ic))
+             {
+               const valinfo &vresult = *ic->resultvalinfo;
+@@ -961,14 +981,14 @@ optimizeValinfoConst (iCode *sic)
+             }
+           else
+             {
+-              if (left && IS_ITEMP (left) && !vleft.anything && vleft.min == vleft.max)
++              if (left && IS_ITEMP (left) && !vleft.anything && !(GCP_FIX && vleft.nothing) && vleft.min == vleft.max)
+                 {
+ #ifdef DEBUG_GCP_OPT
+                   std::cout << "Replace left (" << OP_SYMBOL(left)->name << "), key " << left->key << " at " << ic->key << "\n";std::cout << "anything " << vleft.anything << " min " << vleft.min << " max " << vleft.max << "\n";
+ #endif
+                   attachiCodeOperand (operandFromValue (valCastLiteral (operandType (left), vleft.min, vleft.min), false), &ic->left, ic);
+                 }
+-              if (right && IS_ITEMP (right) && !vright.anything && vright.min == vright.max)
++              if (right && IS_ITEMP (right) && !vright.anything && !(GCP_FIX && vright.nothing) && vright.min == vright.max)
+                 {
+ #ifdef DEBUG_GCP_OPT
+                   std::cout << "Replace right at " << ic->key << "\n";std::cout << "anything " << vleft.anything << " min " << vleft.min << " max " << vleft.max << "\n";
+diff --git a/src/SDCCglue.c b/src/SDCCglue.c
+index 668f2d8..cb1a5d1 100644
+--- a/src/SDCCglue.c
++++ b/src/SDCCglue.c
+@@ -1671,7 +1671,9 @@ printIvalCharPtr (symbol * sym, sym_link * type, value * val, struct dbuf_s *oBu
+         }
+     }
+ 
+-  if (!noInit && val->sym && val->sym->isstrlit && !isinSet (statsg->syms, val->sym))
++  if (TARGET_IS_T51)
++    ;                           /* the literal is in xidata already (stringToSymbol) */
++  else if (!noInit && val->sym && val->sym->isstrlit && !isinSet (statsg->syms, val->sym))
+     {
+       addSet (&statsg->syms, val->sym);
+     }
+diff --git a/src/SDCCicode.c b/src/SDCCicode.c
+index 6bcd0f0..b7b9db2 100644
+--- a/src/SDCCicode.c
++++ b/src/SDCCicode.c
+@@ -1299,6 +1299,64 @@ getBuiltinParms (iCode * fic, int *pcount, operand ** parms)
+   return ic;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* wideLitOperation - operandOperation for 64-bit integer literals,  */
++/* in exact integer arithmetic; NULL: not such a case.               */
++/* operandOperation takes the values through a double, which loses   */
++/* the low bits: 1 & 0xffffffff5b490e07 was 0. -mt51 only.            */
++/*-----------------------------------------------------------------*/
++static operand *
++wideLitOperation (operand * left, operand * right, int op, sym_link * type)
++{
++  sym_link *lt = operandType (left), *rt = right ? operandType (right) : NULL;
++  unsigned long long l, r = 0, v;
++  bool us;
++
++  if (!TARGET_IS_T51 || !IS_INTEGRAL (lt) || right && !IS_INTEGRAL (rt) || op != EQ_OP && op != NE_OP && op != '<' && op != '>' && op != LE_OP && op != GE_OP &&
++      (!IS_INTEGRAL (type) || IS_BITVAR (getSpec (type))))
++    return NULL;
++  /* a shift: in any width, the count can exceed the width of a narrowed shift ((uint16_t) (u64 << 45)), the result is 0 then */
++  if (op == LEFT_OP)
++    return operandFromTypedLit (type, operandLitValueUll (right) < 64 ? operandLitValueUll (left) << operandLitValueUll (right) : 0);
++  if (bitsForType (lt) <= 32 && (!right || bitsForType (rt) <= 32) && bitsForType (type) <= 32)
++    return NULL;
++  l = operandLitValueUll (left);
++  if (right)
++    r = operandLitValueUll (right);
++  /* the common type of a comparison is unsigned if a 64-bit operand is */
++  us = bitsForType (lt) > 32 && IS_UNSIGNED (lt) || right && bitsForType (rt) > 32 && IS_UNSIGNED (rt);
++  switch (op)
++    {
++    case '+': v = l + r; break;
++    case '-': v = l - r; break;
++    case '*': v = l * r; break;
++    case '/':
++    case '%':
++      if (!r)
++        return NULL;            /* operandOperation reports it */
++      if (us || IS_UNSIGNED (type))
++        v = op == '/' ? l / r : l % r;
++      else if (r == ~0ull)      /* / -1: no overflow trap of the host */
++        v = op == '/' ? -l : 0;
++      else
++        v = op == '/' ? (long long) l / (long long) r : (long long) l % (long long) r;
++      break;
++    case BITWISEAND: v = l & r; break;
++    case '|': v = l | r; break;
++    case '^': v = l ^ r; break;
++    case '~': v = ~l; break;
++    case UNARYMINUS: v = -l; break;
++    case EQ_OP: return operandFromLit (l == r);
++    case NE_OP: return operandFromLit (l != r);
++    case '<': return operandFromLit (us ? l < r : (long long) l < (long long) r);
++    case '>': return operandFromLit (us ? l > r : (long long) l > (long long) r);
++    case LE_OP: return operandFromLit (us ? l <= r : (long long) l <= (long long) r);
++    case GE_OP: return operandFromLit (us ? l >= r : (long long) l >= (long long) r);
++    default: return NULL;
++    }
++  return operandFromTypedLit (type, v);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* operandOperation - performs operations on operands              */
+ /*-----------------------------------------------------------------*/
+@@ -1316,6 +1374,9 @@ operandOperation (operand * left, operand * right, int op, sym_link * type)
+       ret = getSpec (operandType (right));
+     }
+ 
++  if ((retval = wideLitOperation (left, right, op, type)))
++    return retval;
++
+   /* FIXME: most of these are not long long safe yet */
+   switch (op)
+     {
+@@ -1884,6 +1945,25 @@ operandFromLit (double i)
+   return operandFromValue (valueFromLit (i), false);
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* operandFromTypedLit - the literal v of an integer type.          */
++/* operandFromLit makes an int, or a float from a value that does   */
++/* not fit a long, and loses bits of a 64-bit value.                */
++/*-----------------------------------------------------------------*/
++operand *
++operandFromTypedLit (sym_link * type, unsigned long long v)
++{
++  int bits = bitsForType (type);
++
++  if (bits < 64)
++    {
++      v &= (1ull << bits) - 1;
++      if (!SPEC_USIGN (getSpec (type)) && (v >> (bits - 1)))
++        v |= ~0ull << bits;
++    }
++  return operandFromValue (valCastLiteral (type, SPEC_USIGN (getSpec (type)) ? (double) v : (double) (long long) v, v), false);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* operandFromAst - creates an operand from an ast                 */
+ /*-----------------------------------------------------------------*/
+@@ -2197,6 +2277,18 @@ geniCodeGoto (symbol * label)
+   ADDTOCHAIN (ic);
+ }
+ 
++/* powof2 of an integer literal; a 64-bit one that does not fit 32 bits was judged by its
++   low half (u64 / 0x100000010 became u64 >> 4). Fixed for -mt51 only. */
++static int
++litPowof2 (value * lit)
++{
++  unsigned long long v = ullFromVal (lit);
++
++  if (TARGET_IS_T51 && IS_INTEGRAL (lit->type) && (v >> 32) && bitsForType (lit->type) > 32)
++    return (v & (v - 1)) ? -1 : 32 + powof2 ((TYPE_TARGET_ULONG) (v >> 32));
++  return powof2 ((TYPE_TARGET_ULONG) ulFromVal (lit));
++}
++
+ /*-----------------------------------------------------------------*/
+ /* geniCodeMultiply - gen intermediate code for multiplication     */
+ /*-----------------------------------------------------------------*/
+@@ -2214,7 +2306,7 @@ geniCodeMultiply (operand * left, operand * right, RESULT_TYPE resultType)
+ 
+   if (IS_LITERAL (retype))
+     {
+-      p2 = powof2 ((TYPE_TARGET_ULONG) ulFromVal (OP_VALUE (right)));
++      p2 = litPowof2 (OP_VALUE (right));
+     }
+ 
+   resType = usualBinaryConversions (&left, &right, resultType, '*');
+@@ -2290,7 +2382,7 @@ geniCodeDivision (operand *left, operand *right, RESULT_TYPE resultType, bool pt
+    
+   if (IS_LITERAL (retype) &&
+       (!IS_FLOAT (letype) && !IS_FIXED (letype) && IS_UNSIGNED (letype) || ptrdiffdiv) &&
+-      ((p2 = powof2 ((TYPE_TARGET_ULONG) ulFromVal (OP_VALUE (right)))) > 0))
++      ((p2 = litPowof2 (OP_VALUE (right))) > 0))
+     {
+       ic = newiCode (RIGHT_OP, left, operandFromLit (p2));      /* right shift */
+     }
+@@ -2300,7 +2392,7 @@ geniCodeDivision (operand *left, operand *right, RESULT_TYPE resultType, bool pt
+   else if (IS_LITERAL (retype) &&
+       !IS_FLOAT (letype) &&
+       !IS_FIXED (letype) && !IS_UNSIGNED (letype) &&
+-      ((p2 = powof2 ((TYPE_TARGET_ULONG) ulFromVal (OP_VALUE (right)))) > 0) &&
++      ((p2 = litPowof2 (OP_VALUE (right))) > 0) &&
+       (TARGET_Z80_LIKE || TARGET_HC08_LIKE || TARGET_MOS6502_LIKE))
+     {
+       operand *tmp;
+@@ -4607,6 +4699,19 @@ ast2iCode (ast * tree, int lvl)
+         return geniCodeRValue (left, FALSE);    /* unary '+' has no meaning */
+ 
+     case LEFT_OP:
++      if (TARGET_IS_T51 && IS_INTEGRAL (tree->ftype) && !IS_BITVAR (getSpec (tree->ftype)) && !IS_BOOLEAN (tree->ftype))
++        {
++          /* the AST has reduced the type of the shift, e.g. to unsigned char; the result
++             type below would make that a signed char, and a following >> would be signed */
++          operand *l = geniCodeRValue (left, FALSE), *r = geniCodeRValue (right, FALSE);
++          iCode *ic;
++
++          l = geniCodeCast (tree->ftype, l, TRUE);
++          ic = newiCode (LEFT_OP, l, r);
++          IC_RESULT (ic) = newiTempOperand (tree->ftype, 0);
++          ADDTOCHAIN (ic);
++          return IC_RESULT (ic);
++        }
+       return geniCodeLeftShift (geniCodeRValue (left, FALSE),
+                                 geniCodeRValue (right, FALSE), getResultTypeFromType (tree->ftype));
+ 
+diff --git a/src/SDCCicode.h b/src/SDCCicode.h
+index 4df30af..0f7051f 100644
+--- a/src/SDCCicode.h
++++ b/src/SDCCicode.h
+@@ -325,6 +325,7 @@ operand *operandOperation (operand *, operand *, int, sym_link *);
+ double operandLitValue (const operand *);
+ unsigned long long operandLitValueUll (const operand *);
+ operand *operandFromLit (double);
++operand *operandFromTypedLit (sym_link *, unsigned long long);
+ operand *operandFromOperand (operand *);
+ int isParameterToCall (value *, operand *);
+ iCode *newiCodeLabelGoto (int, symbol *);
+diff --git a/src/SDCCopt.c b/src/SDCCopt.c
+index 51a95be..8096ceb 100644
+--- a/src/SDCCopt.c
++++ b/src/SDCCopt.c
+@@ -1358,14 +1358,18 @@ convertToFcall (eBBlock ** ebbs, int count)
+ 
+               if (us)
+                 {
+-                  unsigned long litVal = double2ul (operandLitValue (IC_RIGHT (ic)));
++                  unsigned long long litVal = double2ul (operandLitValue (IC_RIGHT (ic)));
++
++                  /* a double rounds 0xfffffffffffffff5 to a power of 2 */
++                  if (TARGET_IS_T51)
++                    litVal = operandLitValueUll (IC_RIGHT (ic));
+ 
+                   /* modulo by 1: no remainder */
+                   if (litVal == 1)
+                     {
+                       detachiCodeOperand (&ic->left, ic);
+                       ic->op = '=';
+-                      IC_RIGHT (ic) = operandFromLit (0);
++                      IC_RIGHT (ic) = TARGET_IS_T51 ? operandFromTypedLit (operandType (IC_RESULT (ic)), 0) : operandFromLit (0);
+                       continue;
+                     }
+                   // See if literal value is a power of 2.
+@@ -1382,7 +1386,10 @@ convertToFcall (eBBlock ** ebbs, int count)
+                   if (!litVal)
+                     {
+                       ic->op = BITWISEAND;
+-                      IC_RIGHT(ic) = operandFromLit (operandLitValue (IC_RIGHT (ic)) - 1);
++                      if (TARGET_IS_T51)
++                        IC_RIGHT(ic) = operandFromTypedLit (operandType (IC_LEFT (ic)), operandLitValueUll (IC_RIGHT (ic)) - 1);
++                      else
++                        IC_RIGHT(ic) = operandFromLit (operandLitValue (IC_RIGHT (ic)) - 1);
+                       if (upcast && IS_CHAR (operandType (IC_RIGHT (dic)))
+                           && bitVectnBitsOn (OP_USES (IC_LEFT (ic))) == 1)
+                         {
+@@ -2222,6 +2229,16 @@ discardDeadParamReceives (eBBlock ** ebbs, int count)
+     }
+ }
+ 
++/* The literal op in another integer type. 4.4.0 hands the value over as a double, which loses the
++   low bits of a 64-bit literal (a mask of 0xffffffff5b490e07 became 0); exact for -mt51. */
++static operand *
++recastLit (sym_link * type, operand * op)
++{
++  if (TARGET_IS_T51 && IS_INTEGRAL (type) && IS_INTEGRAL (operandType (op)))
++    return operandFromTypedLit (type, operandLitValueUll (op));
++  return operandFromValue (valCastLiteral (type, operandLitValue (op), operandLitValue (op)), false);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* optimizeOpWidth - reduce operation width.                       */
+ /* Wide arithmetic operations where the result is cast to narrow   */
+@@ -2533,6 +2550,14 @@ optimizeOpWidth (eBBlock ** ebbs, int count)
+                     }
+                 }
+ 
++              /* A temporary must not become a bit-field: the code generator would read a member
++                 of this type as bits, and the value range analysis would trust the few bits. */
++              if (TARGET_IS_T51 && IS_BITFIELD (nextresulttype))
++                {
++                  nextresulttype = bitsForType (nextresulttype) <= 8 ? newCharLink () : newIntLink ();
++                  SPEC_USIGN (nextresulttype) = 1;
++                }
++
+               nextresultsize = bitsForType (nextresulttype);
+               if (nextresultsize >= resultsize)
+                  continue;
+@@ -2570,7 +2595,7 @@ optimize:
+                   else
+                     {
+                       wassert (IS_OP_LITERAL (IC_LEFT (ic)));
+-                      IC_LEFT (ic) = operandFromValue (valCastLiteral (clefttype, operandLitValue (IC_LEFT (ic)), operandLitValue (IC_LEFT (ic))), false);
++                      IC_LEFT (ic) = recastLit (clefttype, IC_LEFT (ic));
+                     }
+                   if (ic->op != LEFT_OP && IS_SYMOP (IC_RIGHT (ic)))
+                     {
+@@ -2589,10 +2614,15 @@ optimize:
+                   else if (ic->op != LEFT_OP && ic->op != UNARYMINUS)
+                     {
+                       wassert (IS_OP_LITERAL (IC_RIGHT (ic)));
+-                      IC_RIGHT (ic) = operandFromValue (valCastLiteral (crighttype, operandLitValue (IC_RIGHT (ic)), operandLitValue (IC_RIGHT (ic))), false);
++                      IC_RIGHT (ic) = recastLit (crighttype, IC_RIGHT (ic));
+                     }
+                 }
+-              if (uic->op == CAST && ic->op != RIGHT_OP)
++              if (uic->op == CAST && ic->op != RIGHT_OP && TARGET_IS_T51 && IS_BITFIELD (operandType (IC_RESULT (uic))))
++                {
++                  if (skipuic)
++                    attachiCodeOperand (skipuic->right, &uic->right, uic);
++                }
++              else if (uic->op == CAST && ic->op != RIGHT_OP)
+                 {
+                   uic->op = '=';
+                   if (skipuic)
+@@ -2821,7 +2851,7 @@ optimizeCastCast (eBBlock ** ebbs, int count)
+                   if (!SPEC_USIGN (type1) && (mask >> (bitsForType (type1))))
+                     continue;
+ 
+-                  IC_RIGHT (uic) = operandFromValue (valCastLiteral (type1, operandLitValue (IC_RIGHT (uic)), operandLitValue (IC_RIGHT (uic))), false);
++                  IC_RIGHT (uic) = recastLit (type1, IC_RIGHT (uic));
+                 }
+               else if (uic->op == CAST) /* Otherwise this use must be a second cast */
+                 {
+@@ -3333,6 +3363,8 @@ eBBlockFromiCode (iCode *ic)
+   while (optimizeOpWidth (ebbi->bbOrder, ebbi->count))
+     optimizeCastCast (ebbi->bbOrder, ebbi->count);
+   recomputeLiveRanges (ebbi->bbOrder, ebbi->count, false); // Recompute again before killing dead code, since dead code elimination needs updated ic->seq - the old ones might have been invalidated in optimizeOpWidth above.
++  if (TARGET_IS_T51)
++    computeDataFlow (ebbi); // optimizeOpWidth lets a use in a later block read another operand; with the old sets its definition looked dead.
+   killDeadCode (ebbi); // Ensure lospre doesn't resurrect dead code.
+   adjustIChain (ebbi->bbOrder, ebbi->count);
+   ic = iCodeLabelOptimize (iCodeFromeBBlock (ebbi->bbOrder, ebbi->count));
+@@ -3366,6 +3398,8 @@ eBBlockFromiCode (iCode *ic)
+   computeDataFlow (ebbi);
+   killDeadCode (ebbi);
+   offsetFoldUse (ebbi->bbOrder, ebbi->count);
++  if (TARGET_IS_T51)
++    computeDataFlow (ebbi); // The same: offsetFoldUse moves uses to the base pointer.
+   killDeadCode (ebbi);
+ 
+   /* sort it back by block number */
+diff --git a/src/SDCCpeeph.c b/src/SDCCpeeph.c
+index 27ed758..c2afb84 100644
+--- a/src/SDCCpeeph.c
++++ b/src/SDCCpeeph.c
+@@ -446,6 +446,10 @@ FBYNAME (labelInRange)
+          exact jump location instead of currPl. */
+       if (!dist || dist > 127)
+         return FALSE;
++      /* Rules 119 to 122 of the ds390 later move such a branch up to 4 CJNE
++         (12 bytes) towards the start without a check of their own. */
++      if (TARGET_IS_T51 && dist > 127 - 15)
++        return FALSE;
+ 
+       lbl = getPatternVar (vars, &cmdLine);
+     }
+@@ -838,6 +842,14 @@ FBYNAME (labelRefCount)
+   return rc;
+ }
+ 
++/* labelOnlyHere - as labelRefCount. The rules 241 of the ds390 move a CLR A in front of the
++ * CJNEs of their pattern; a further CJNE to the same label above them (a compare of 3 bytes)
++ * jumped past it and left A undefined. Checked for -mt51 only. */
++FBYNAME (labelOnlyHere)
++{
++  return !TARGET_IS_T51 || labelRefCount (vars, currPl, endPl, head, cmdLine);
++}
++
+ /* labelRefCountChange:
+  * takes two parameters: a variable (bound to a label name)
+  * and a signed int for changing the reference count.
+@@ -2601,6 +2613,9 @@ static const struct ftab
+ }
+ ftab[] =                                            // sorted on the number of times used
+ {                                                   // in the peephole rules on 2010-06-12
++  {
++    "labelOnlyHere", labelOnlyHere                  // ds390 rules 241
++  },
+   {
+     "labelRefCount", labelRefCount                  // 161
+   },
+diff --git a/src/SDCCsymt.c b/src/SDCCsymt.c
+index 992c053..1eda01c 100644
+--- a/src/SDCCsymt.c
++++ b/src/SDCCsymt.c
+@@ -2732,7 +2732,9 @@ computeType (sym_link * type1, sym_link * type2, RESULT_TYPE resultType, int op)
+                              (SPEC_USIGN (etype1)
+                               && SPEC_USIGN (etype2) && IS_CHAR (etype1) && IS_CHAR (etype2) && IS_CHAR (reType))) ||
+                              SPEC_USIGN (etype1) && SPEC_USIGN (etype2) && IS_BITINT (rType) ||  // unsigned _BitInt stays unsigned.
+-                             SPEC_USIGN (etype1) && SPEC_USIGN (etype2) && bitsForType (etype1) <= bitsForType (reType) && bitsForType (etype2) < bitsForType (reType)) // keep operations on small unsigned bit-fields unsigned.
++                             SPEC_USIGN (etype1) && SPEC_USIGN (etype2) && bitsForType (etype1) <= bitsForType (reType) && bitsForType (etype2) < bitsForType (reType) || // keep operations on small unsigned bit-fields unsigned.
++                             TARGET_IS_T51 && // The same with the bit-field on the left: s.f3 > uc was a signed compare.
++                             SPEC_USIGN (etype1) && SPEC_USIGN (etype2) && bitsForType (etype1) < bitsForType (reType) && bitsForType (etype2) <= bitsForType (reType))
+     SPEC_USIGN (reType) = 1;
+   else
+     SPEC_USIGN (reType) = 0;
+diff --git a/src/SDCCval.c b/src/SDCCval.c
+index 7b7c057..4d33e6e 100644
+--- a/src/SDCCval.c
++++ b/src/SDCCval.c
+@@ -742,12 +742,15 @@ checkConstantRange (sym_link *var, sym_link *lit, int op, bool exchangeLeftRight
+   TYPE_TARGET_ULONGLONG ulitVal;
+   TYPE_TARGET_ULONGLONG signExtMask;
+   TYPE_TARGET_ULONGLONG signMask;
+-  bool litValUnsigned;
++  bool litValUnsigned, varUnsigned;
+   int varBits;
+ 
+   litVal = ullFromLit (lit);
+   ulitVal = (TYPE_TARGET_ULONGLONG) litVal;
+   litValUnsigned = SPEC_USIGN (lit);
++  /* A truth value is 0 or 1; taken as a signed bit, "(a <= b) == 1" was "always false"
++     (SDCC bug 3355). -mt51 only, the other ports keep the output of 4.4.0. */
++  varUnsigned = SPEC_USIGN (var) || TARGET_IS_T51 && bitsForType (var) == 1 && !IS_BITFIELD (var) && !IS_BITINT (var);
+   varBits = bitsForType (var);
+   signMask = 1ull << (varBits-1);
+   signExtMask = varBits >= sizeof(TYPE_TARGET_ULONGLONG)*8 ? 0 : ~((1ull << varBits)-1);
+@@ -778,7 +781,7 @@ checkConstantRange (sym_link *var, sym_link *lit, int op, bool exchangeLeftRight
+       if (1) // Though the else branch is dead, I still would like to keep it.
+       //if (getenv ("SDCC_VERY_PEDANTIC"))
+         {
+-          if (SPEC_USIGN (var))
++          if (varUnsigned)
+             {
+               if ((!litValUnsigned && litVal < 0) || (litVal & signExtMask) != 0)
+                 return CCR_OVL;
+@@ -857,7 +860,7 @@ checkConstantRange (sym_link *var, sym_link *lit, int op, bool exchangeLeftRight
+           minValM = 0;
+           maxValM = 1;
+         }
+-      else if (SPEC_USIGN (lit) && SPEC_USIGN (var))
++      else if (SPEC_USIGN (lit) && varUnsigned)
+         {
+           /* both operands are unsigned, this is easy */
+           minValP = 0;
+@@ -866,7 +869,7 @@ checkConstantRange (sym_link *var, sym_link *lit, int op, bool exchangeLeftRight
+           minValM = minValP;
+           maxValM = maxValP;
+         }
+-      else if (SPEC_USIGN (var))
++      else if (varUnsigned)
+         {
+           /* lit is casted from signed to unsigned, e.g.:
+              unsigned u;
+@@ -970,7 +973,7 @@ checkConstantRange (sym_link *var, sym_link *lit, int op, bool exchangeLeftRight
+           minVal = 0;
+           maxVal = 1;
+         }
+-      else if (SPEC_USIGN (var))
++      else if (varUnsigned)
+         {
+           /* unsigned var, but signed operation. This happens
+              when var is promoted to signed int.
+diff --git a/src/ds390/gen.c b/src/ds390/gen.c
+index c740d28..6f7a5ea 100644
+--- a/src/ds390/gen.c
++++ b/src/ds390/gen.c
+@@ -50,6 +50,13 @@ unsigned fReturnSizeDS390 = 9;
+ static char *fReturn24[] = { "dpl", "dph", "dpx", "b", "a", "r4", "r5", "r6", "r7" };
+ static char *fReturn16[] = { "dpl", "dph", "b", "a", "r4", "r5", "r6", "r7" };
+ 
++/* -mt51: bytes 2 and 3 of a return value / first parameter live in two direct IRAM
++   bytes.  The generator of the ds390 keeps byte 2 in DPX, which nothing uses as
++   scratch; B and above all A (the mcs51 registers for these bytes) are scratch in
++   nearly every gen* function, so an operand in DPL DPH B A was overwritten before
++   it was read.  The IRAM bytes are safe in every loop over operand bytes. */
++static char *fReturnT51[] = { "dpl", "dph", "__t51_ret2", "__t51_ret3", "r4", "r5", "r6", "r7", "" };
++
+ static char **fReturn = fReturn24;
+ char **fReturnDS390 = fReturn24;
+ static char *accUse[] = { "a", "b" };
+@@ -128,6 +135,7 @@ static struct
+     short BInUse;
+   } bu;
+   short accInUse;
++  short carryInUse;             /* -mt51: C holds a result while the address of its destination is formed */
+   short nRegsSaved;
+   short dptrInUse;
+   short dptr1InUse;
+@@ -441,23 +449,53 @@ t51_stackParmBytes (sym_link * ftype)
+   return n;
+ }
+ 
++/* __t51_enter / __t51_leave use r2 to r7: bytes 4 to 7 of a 64-bit first
++   parameter or return value (r4 to r7) are saved around them */
++static void
++t51_saveR4R7 (bool push)
++{
++  static char *ar[] = { "ar4", "ar5", "ar6", "ar7" };
++  int i;
++  for (i = 0; i < 4; i++)
++    if (push)
++      emitcode ("push", ar[i]);
++    else
++      emitcode ("pop", ar[3 - i]);
++}
++
+ static void
+ t51_xframeEnter (symbol * sym, sym_link * ftype)
+ {
+   int p = t51_stackParmBytes (ftype);
+   int l = sym->xstack;
++  value *arg = FUNC_ARGS (ftype);
++  bool wide = FALSE;
++
++  for (; arg; arg = arg->next)
++    if (arg->sym && IS_REGPARM (arg->sym->etype) && SPEC_ARGREG (arg->sym->etype) == 1)
++      wide = getSize (arg->sym->type) > 4;
++  if (wide)
++    t51_saveR4R7 (TRUE);
+ 
+   t51_carry = IFFUNC_HASVARARGS (ftype) || (p + 4 + l > 255);
+   emitcode ("mov", "r0,#!constbyte", t51_carry ? 0xffu : (unsigned) p);
+   emitcode ("mov", "r1,#!constbyte", (unsigned) (l & 0xff));
+   emitcode ("mov", "r2,#!constbyte", (unsigned) ((l >> 8) & 0xff));
+   emitcode ("lcall", "__t51_enter");
++  if (wide)
++    t51_saveR4R7 (FALSE);
+ }
+ 
+ static void
+-t51_xframeLeave (void)
++t51_xframeLeave (sym_link * ftype)
+ {
++  bool wide = getSize (ftype->next) > 4;
++
++  if (wide)
++    t51_saveR4R7 (TRUE);
+   emitcode ("lcall", "__t51_leave");
++  if (wide)
++    t51_saveR4R7 (FALSE);
+ }
+ 
+ /* -mt51: rN:__t51_p2rN = _bpx + offset (external stack, 16 bits) */
+@@ -477,6 +515,8 @@ t51_xstkAddr (const char *rname, int offset, bool accuse)
+     }
+   if (accuse)
+     emitcode ("push", "acc");
++  if (_G.carryInUse)
++    emitcode ("push", "psw");
+   emitcode ("mov", "a,_bpx");
+   emitcode ("add", "a,#!constbyte", (unsigned) (offset & 0xff));
+   emitcode ("mov", "%s,a", rname);
+@@ -488,10 +528,22 @@ t51_xstkAddr (const char *rname, int offset, bool accuse)
+       emitcode ("addc", "a,#!constbyte", (unsigned) ((offset >> 8) & 0xff));
+       emitcode ("mov", "__t51_p2r%c,a", rname[1]);
+     }
++  if (_G.carryInUse)
++    emitcode ("pop", "psw");
+   if (accuse)
+     emitcode ("pop", "acc");
+ }
+ 
++/* -mt51: the next byte of a frame variable */
++static void
++t51_stkStep (const char *rname)
++{
++  if (t51_carry)
++    t51_ptrStep (rname, 1);
++  else
++    emitcode ("inc", "%s", rname);
++}
++
+ static int _currentDPS;         /* Current processor DPS. */
+ static int _desiredDPS;         /* DPS value compiler thinks we should be using. */
+ static int _lazyDPS = 0;        /* if non-zero, we are doing lazy evaluation of DPS changes. */
+@@ -746,6 +798,8 @@ endOfWorld:
+     }
+ 
+   /* now this is REALLY the end of the world */
++  if (TARGET_IS_T51)
++    fprintf (stderr, "%s:%d: ", ic->filename, ic->lineno);
+   werror (E_INTERNAL_ERROR, __FILE__, __LINE__, "getFreePtr should never reach here");
+   exit (EXIT_FAILURE);
+ 
+@@ -1029,7 +1083,22 @@ aopForSym (iCode * ic, symbol * sym, bool result, bool useDP2)
+           aop->paged = space->paged;
+         }
+       else
+-        aop->aopu.aop_stk = sym->stack;
++        {
++          aop->aopu.aop_stk = sym->stack;
++          if (TARGET_IS_T51 && aop->size <= 4)
++            {
++              /* left and right occupy both stack pointers, so neither is in DPTR or
++                 in the return registers: build the result there (bytes in any order,
++                 readable again); freeAsmop stores it */
++              int i;
++              wassertl (!_G.dptrInUse, "-mt51: no place for the third stack operand");
++              aop->type = AOP_STR;
++              aop->stkResult = 1;
++              aop->stkOffset = sym->stack;
++              for (i = 0; i < fReturnSizeDS390; i++)
++                aop->aopu.aop_str[i] = fReturn[i];
++            }
++        }
+       return aop;
+     }
+ 
+@@ -1202,6 +1271,43 @@ aopForRemat (symbol * sym)
+   return aop;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51_rematLit - the value of a rematerialized literal, or NULL.   */
++/* aopForRemat prints one as a 24-bit number and takes the upper    */
++/* bytes with >>: that loses bits of longer values and of floats,   */
++/* and the assembler has no >> 32.                                  */
++/*-----------------------------------------------------------------*/
++static value *
++t51_rematLit (symbol * sym)
++{
++  iCode *ic = sym->rematiCode;
++  unsigned long long add = 0;
++  sym_link *type = sym->type;
++  operand *lit;
++
++  while (ic->op == '+' || ic->op == '-' || IS_CAST_ICODE (ic))
++    {
++      if (IS_CAST_ICODE (ic))
++        ic = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
++      else
++        {
++          add += ic->op == '+' ? operandLitValueUll (IC_RIGHT (ic)) : -operandLitValueUll (IC_RIGHT (ic));
++          ic = OP_SYMBOL (IC_LEFT (ic))->rematiCode;
++        }
++    }
++  if (!IS_ASSIGN_ICODE (ic) || !isOperandLiteral (IC_RIGHT (ic)))
++    return NULL;
++  lit = IC_RIGHT (ic);
++  if (!IS_INTEGRAL (type) && !IS_PTR (type))
++    return OP_VALUE (lit);
++  if (!IS_INTEGRAL (type) || IS_BITVAR (getSpec (type)))
++    {
++      type = newLongLink ();
++      SPEC_USIGN (type) = 1;
++    }
++  return OP_VALUE (operandFromTypedLit (type, operandLitValueUll (lit) + add));
++}
++
+ /*-----------------------------------------------------------------*/
+ /* aopHasRegs - returns true if aop has regs between from-to       */
+ /*-----------------------------------------------------------------*/
+@@ -1437,6 +1543,14 @@ aopOp (operand * op, iCode * ic, bool result, bool useDP2)
+       /* rematerialize it NOW */
+       if (sym->remat)
+         {
++          value *lit = TARGET_IS_T51 ? t51_rematLit (sym) : NULL;
++          if (lit)
++            {
++              sym->aop = op->aop = aop = newAsmop (AOP_LIT);
++              aop->aopu.aop_lit = lit;
++              aop->size = operandSize (op);
++              return;
++            }
+           sym->aop = op->aop = aop = aopForRemat (sym);
+           aop->size = operandSize (op);
+           return;
+@@ -1523,6 +1637,27 @@ aopOp (operand * op, iCode * ic, bool result, bool useDP2)
+     aop->aopu.aop_reg[i] = sym->regs[i];
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* aopOpResult - aopOp for the result of a computation that is done  */
++/*   already and waits in A and / or C: on the external stack of     */
++/*   -mt51 the address of the result is computed with both           */
++/*-----------------------------------------------------------------*/
++static void
++aopOpResult (operand * result, iCode * ic, bool isresult, bool inAcc, bool inCarry)
++{
++  if (TARGET_IS_T51)
++    {
++      _G.accInUse += inAcc;
++      _G.carryInUse += inCarry;
++    }
++  aopOp (result, ic, isresult, FALSE);
++  if (TARGET_IS_T51)
++    {
++      _G.accInUse -= inAcc;
++      _G.carryInUse -= inCarry;
++    }
++}
++
+ /*-----------------------------------------------------------------*/
+ /* freeAsmop - free up the asmop given to an operand               */
+ /*-----------------------------------------------------------------*/
+@@ -1544,6 +1679,21 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+   if (aop->allocated)
+     goto dealloc;
+ 
++  if (aop->stkResult)
++    {
++      /* -mt51: the result had no stack pointer left (aopForSym): store it now */
++      int i;
++      t51_xstkAddr ("r0", aop->stkOffset, FALSE);
++      for (i = 0; i < aop->size; i++)
++        {
++          emitcode ("mov", "a,%s", aop->aopu.aop_str[i]);
++          emitcode ("movx", "@r0,a");
++          if (i + 1 < aop->size)
++            t51_stkStep ("r0");
++        }
++      goto dealloc;
++    }
++
+   /* depending on the asmop type only three cases need work
+      AOP_R0, AOP_R1 & AOP_STK */
+   switch (aop->type)
+@@ -1592,7 +1742,9 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+           fprintf (stderr, "*** Warning: probably generating bad code for " "10 bit stack mode.\n");
+         }
+ 
+-      if (stk)
++      if (TARGET_IS_T51)
++        t51_xstkAddr (aop->aopu.aop_ptr->name, stk - 1, FALSE);
++      else if (stk)
+         {
+           emitcode ("mov", "a,_bp");
+           emitcode ("add", "a,#!constbyte", (unsigned)((char)stk & 0xff));
+@@ -1606,10 +1758,13 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+       while (sz--)
+         {
+           emitpop ("acc");
+-          emitcode ("mov", "@%s,a", aop->aopu.aop_ptr->name);
++          emitcode (TARGET_IS_T51 ? "movx" : "mov", "@%s,a", aop->aopu.aop_ptr->name);
+           if (!sz)
+             break;
+-          emitcode ("dec", "%s", aop->aopu.aop_ptr->name);
++          if (TARGET_IS_T51 && t51_carry)
++            t51_ptrStep (aop->aopu.aop_ptr->name, 0);
++          else
++            emitcode ("dec", "%s", aop->aopu.aop_ptr->name);
+         }
+       op->aop = aop;
+       freeAsmop (op, NULL, ic, TRUE);
+@@ -3192,6 +3347,88 @@ genIpush (iCode * ic)
+   freeAsmop (IC_LEFT (ic), NULL, ic, TRUE);
+ }
+ 
++static void t51_loadFar (operand * op);
++
++/*-----------------------------------------------------------------*/
++/* t51PointerPush - push the object a pointer points to (a struct   */
++/*   parameter, or *p) onto the external stack                      */
++/*-----------------------------------------------------------------*/
++static void
++t51PointerPush (iCode * ic, operand * left, int p_type)
++{
++  int size = getSize (operandType (IC_LEFT (ic))->next);
++  asmop *daop = newAsmop (0), *saop = NULL;
++  reg_info *dst, *src = NULL;
++  bool pushedB = FALSE, far = FALSE;
++
++  saveRegisters (ic);
++  aopOp (left, ic, FALSE, FALSE);
++  if (p_type == POINTER || p_type == IPOINTER)
++    {
++      saop = newAsmop (0);
++      src = getFreePtr (ic, &saop, FALSE);
++      emitcode ("mov", "%s,%s", src->name, aopGet (left, 0, FALSE, TRUE, NULL));
++    }
++  else if (p_type == CPOINTER)
++    loadDptrFromOperand (left, FALSE);
++  else
++    {
++      t51_loadFar (left);
++      far = TRUE;
++    }
++  freeAsmop (left, NULL, ic, TRUE);
++
++  dst = getFreePtr (ic, &daop, FALSE);
++  emitcode ("mov", "%s,_spx", dst->name);
++  emitcode ("mov", "__t51_p2r%c,(_spx + 1)", dst->name[1]);
++  t51_spxAdd (size);
++  t51_farOp = far;
++  if (size > 4)
++    pushedB = pushB ();
++  while (size > 0)
++    {
++      int n = size > 4 ? (size > 255 ? 255 : size) : 1;     /* bytes of this loop; up to 4 in line */
++      symbol *lbl = n > 1 ? newiTempLabel (NULL) : NULL;
++
++      if (lbl)
++        {
++          emitcode ("mov", "b,#!constbyte", (unsigned) n);
++          emitLabel (lbl);
++        }
++      if (src)
++        {
++          emitcode ("mov", "a,@%s", src->name);
++          emitcode ("inc", "%s", src->name);
++        }
++      else if (p_type == CPOINTER)
++        {
++          emitcode ("clr", "a");
++          emitcode ("movc", "a,@a+dptr");
++          emitcode ("inc", "dptr");
++        }
++      else
++        {
++          emitcode ("movx", "a,@dptr");
++          emitcode ("inc", "dptr");
++        }
++      emitcode ("movx", "@%s,a", dst->name);
++      t51_ptrStep (dst->name, 1);
++      if (lbl)
++        {
++          emitcode ("djnz", "b,!tlabel", labelKey2num (lbl->key));
++          if (far)
++            t51_seg[0] = T51_SEG_UNKNOWN;
++        }
++      size -= n;
++    }
++  t51_farOp = FALSE;
++  if (getSize (operandType (IC_LEFT (ic))->next) > 4)
++    popB (pushedB);
++  freeAsmop (NULL, daop, ic, TRUE);
++  if (saop)
++    freeAsmop (NULL, saop, ic, TRUE);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* genPointerPush - generate code for pushing                      */
+ /* NOTE: derived from the MCS-51 version                           */
+@@ -3234,6 +3471,12 @@ genPointerPush (iCode *ic)
+       p_type = DCL_TYPE (type);
+     }
+ 
++  if (TARGET_IS_T51)
++    {
++      t51PointerPush (ic, left, p_type);
++      return;
++    }
++
+   aopOp (left, ic, false, false);
+ 
+   asmop *aop = 0;
+@@ -3755,7 +3998,7 @@ genCall (iCode * ic)
+        (OP_SYMBOL (IC_RESULT (ic))->nRegs ||
+         OP_SYMBOL (IC_RESULT (ic))->accuse || OP_SYMBOL (IC_RESULT (ic))->spildir)) || IS_TRUE_SYMOP (IC_RESULT (ic)))
+     {
+-      if (isOperandInFarSpace (IC_RESULT (ic)) && getSize (operandType (IC_RESULT (ic))) <= 2)
++      if (!TARGET_IS_T51 && isOperandInFarSpace (IC_RESULT (ic)) && getSize (operandType (IC_RESULT (ic))) <= 2)
+         {
+           int size = getSize (operandType (IC_RESULT (ic)));
+           bool pushedB = FALSE;
+@@ -3786,11 +4029,7 @@ genCall (iCode * ic)
+       else
+         {
+           bool pushedB = pushB ();
+-          if (TARGET_IS_T51)
+-            _G.accInUse++;      /* A holds a byte of the return value */
+           aopOp (IC_RESULT (ic), ic, FALSE, TRUE);
+-          if (TARGET_IS_T51)
+-            _G.accInUse--;
+           popB (pushedB);
+ 
+           accuse = assignResultValue (IC_RESULT (ic), IC_LEFT (ic));
+@@ -3808,9 +4047,11 @@ genCall (iCode * ic)
+           emitcode ("mov", "F0,c");
+           resultInF0 = TRUE;
+         }
+-      emitcode ("push", "acc");
++      if (accuse)
++        emitcode ("push", "acc");
+       t51_spxSub (ic->parmBytes);
+-      emitcode ("pop", "acc");
++      if (accuse)
++        emitcode ("pop", "acc");
+     }
+   else if (ic->parmBytes)
+     {
+@@ -4006,9 +4247,7 @@ t51_called:
+           emitcode ("mov", "F0,c");
+           resultInF0 = TRUE;
+         }
+-      emitcode ("push", "acc");
+       t51_spxSub (ic->parmBytes);
+-      emitcode ("pop", "acc");
+     }
+   else if (ic->parmBytes)
+     {
+@@ -4134,6 +4373,8 @@ t51_scanFar (iCode * fic)
+       operand *op = NULL;
+       sym_link *type;
+ 
++      if (ic->op == IPUSH_VALUE_AT_ADDRESS)
++        return TRUE;
+       if (POINTER_GET (ic))
+         op = IC_LEFT (ic);
+       else if (POINTER_SET (ic))
+@@ -4244,6 +4485,8 @@ genFunction (iCode * ic)
+           emitpush ("__t51_p2r0");
+           emitpush ("__t51_p2r1");
+           emitpush (DP2_RESULT_REG);
++          emitpush ("__t51_ret2");
++          emitpush ("__t51_ret3");
+           /* the handler's own accesses: segment 0, as in any function */
+           t51_seg[0] = t51_seg[1] = T51_SEG_UNKNOWN;
+           t51_segZero (0);
+@@ -4588,7 +4831,7 @@ genEndFunction (iCode * ic)
+           emitcode ("pop", "_bp");
+         }
+       if ((IFFUNC_ISREENT (sym->type) || options.stackAuto) && (sym->xstack || FUNC_HASSTACKPARM (sym->type)))
+-        t51_xframeLeave ();
++        t51_xframeLeave (sym->type);
+     }
+   else
+     {
+@@ -4739,6 +4982,8 @@ genEndFunction (iCode * ic)
+         }
+       if (TARGET_IS_T51)
+         {
++          emitpop ("__t51_ret3");
++          emitpop ("__t51_ret2");
+           emitpop (DP2_RESULT_REG);
+           emitpop ("__t51_p2r1");
+           emitpop ("__t51_p2r0");
+@@ -5455,47 +5700,12 @@ aopOp3 (iCode * ic)
+ // that the IC_RESULT operand is not aopOp'd.
+ //
+ #define AOP_OP_3_NOFATAL(ic, rc) \
+-            do { rc = !aopOp3(ic); t51_accFix (ic); } while (0)
++            do { rc = !aopOp3(ic); } while (0)
+ 
+ // aopOp the left & right operands of an ic.
+ #define AOP_OP_2(ic) \
+     aopOp (IC_RIGHT (ic), ic, FALSE, IS_OP_RUONLY (IC_LEFT (ic))); \
+-    aopOp (IC_LEFT (ic), ic, FALSE, AOP_USESDPTR (IC_RIGHT (ic))); \
+-    t51_accFix (ic);
+-
+-/* -mt51: an operand held partly in A (a function result: dpl, dph, b, a)
+-   next to a second operand: park the A byte in __t51_acc1 before the byte
+-   loop clobbers A. */
+-static void
+-t51_accFix1 (operand * x, operand * y)
+-{
+-  int k;
+-  bool saved = FALSE;
+-
+-  if (!x || !y || !IS_SYMOP (x) && !AOP (x) || !AOP (x) || !AOP (y))
+-    return;
+-  /* any two-operand byte loop may load A first (clr a / mov a,#lit / the
+-     other operand), not only operands that need A for their own access */
+-  if (AOP_TYPE (x) != AOP_STR)
+-    return;
+-  for (k = 0; k < AOP_SIZE (x) && k < 5; k++)
+-    if (AOP (x)->aopu.aop_str[k] && EQ (AOP (x)->aopu.aop_str[k], "a"))
+-      {
+-        if (!saved)
+-          emitcode ("mov", "__t51_acc1,a");
+-        saved = TRUE;
+-        AOP (x)->aopu.aop_str[k] = "__t51_acc1";
+-      }
+-}
+-
+-static void
+-t51_accFix (iCode * ic)
+-{
+-  if (!TARGET_IS_T51)
+-    return;
+-  t51_accFix1 (IC_LEFT (ic), IC_RIGHT (ic));
+-  t51_accFix1 (IC_RIGHT (ic), IC_LEFT (ic));
+-}
++    aopOp (IC_LEFT (ic), ic, FALSE, AOP_USESDPTR (IC_RIGHT (ic)));
+ 
+ // convienience macro.
+ #define AOP_SET_LOCALS(ic) \
+@@ -6073,7 +6283,7 @@ genMultbits (operand * left, operand * right, operand * result, iCode * ic)
+ 
+   emitcode ("mov", "c,%s", AOP (left)->aopu.aop_dir);
+   emitcode ("anl", "c,%s", AOP (right)->aopu.aop_dir);
+-  aopOp (result, ic, TRUE, FALSE);
++  aopOpResult (result, ic, TRUE, FALSE, TRUE);
+   outBitC (result);
+ }
+ 
+@@ -6535,7 +6745,7 @@ genDivbits (operand * left, operand * right, operand * result, iCode * ic)
+   LOAD_AB_FOR_DIV (left, right);
+   emitcode ("div", "ab");
+   emitcode ("rrc", "a");
+-  aopOp (result, ic, TRUE, FALSE);
++  aopOpResult (result, ic, TRUE, FALSE, TRUE);
+ 
+   popB (pushedB);
+ 
+@@ -6922,7 +7132,7 @@ genModbits (operand * left, operand * right, operand * result, iCode * ic)
+   emitcode ("div", "ab");
+   emitcode ("mov", "a,b");
+   emitcode ("rrc", "a");
+-  aopOp (result, ic, TRUE, FALSE);
++  aopOpResult (result, ic, TRUE, FALSE, TRUE);
+ 
+   popB (pushedB);
+ 
+@@ -7363,7 +7573,7 @@ genCmp (operand * left, operand * right, iCode * ic, iCode * ifx, int sign)
+                       freeAsmop (left, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+                       freeAsmop (right, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+ 
+-                      aopOp (result, ic, FALSE, FALSE);
++                      aopOpResult (result, ic, FALSE, TRUE, FALSE);
+ 
+                       if (!(AOP_TYPE (result) == AOP_CRY && AOP_SIZE (result)) && ifx)
+                         {
+@@ -7426,7 +7636,7 @@ release:
+   freeAsmop (right, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+   freeAsmop (left, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+ 
+-  aopOp (result, ic, FALSE, FALSE);
++  aopOpResult (result, ic, FALSE, FALSE, TRUE);
+ 
+ release_freedLR:
+ 
+@@ -7746,7 +7956,7 @@ genCmpEq (iCode * ic, iCode * ifx)
+       freeAsmop (left, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+       freeAsmop (right, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+ 
+-      aopOp (result, ic, TRUE, FALSE);
++      aopOpResult (result, ic, TRUE, FALSE, TRUE);
+ 
+       /* c = 1 if egal */
+       if (AOP_TYPE (result) == AOP_CRY && AOP_SIZE (result))
+@@ -7770,7 +7980,7 @@ genCmpEq (iCode * ic, iCode * ifx)
+       freeAsmop (left, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+       freeAsmop (right, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
+ 
+-      aopOp (result, ic, TRUE, FALSE);
++      aopOpResult (result, ic, TRUE, TRUE, FALSE);
+ 
+       if (AOP_TYPE (result) == AOP_CRY && AOP_SIZE (result))
+         {
+@@ -7952,6 +8162,23 @@ isLiteralBit (unsigned long lit)
+   return 0;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51_popBeforeIfx - the IPOPs between the condition and its IFX    */
++/*   belong to the taken branch as well (SDCC bug 2989562 again);     */
++/*   the ones for the other path are generated in their turn          */
++/*-----------------------------------------------------------------*/
++static void
++t51_popBeforeIfx (iCode * ifx)
++{
++  iCode *pop = ifx;
++
++  if (!TARGET_IS_T51)
++    return;
++  while (pop->prev && pop->prev->op == IPOP)
++    pop = pop->prev;
++  popForBranch (pop, FALSE);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* continueIfTrue -                                                */
+ /*-----------------------------------------------------------------*/
+@@ -7960,6 +8187,7 @@ continueIfTrue (iCode * ic)
+ {
+   if (IC_TRUE (ic))
+     {
++      t51_popBeforeIfx (ic);
+       emitcode ("ljmp", "!tlabel", labelKey2num (IC_TRUE (ic)->key));
+     }
+   ic->generated = 1;
+@@ -7973,6 +8201,7 @@ jumpIfTrue (iCode * ic)
+ {
+   if (!IC_TRUE (ic))
+     {
++      t51_popBeforeIfx (ic);
+       emitcode ("ljmp", "!tlabel", labelKey2num (IC_FALSE (ic)->key));
+     }
+   ic->generated = 1;
+@@ -7990,11 +8219,13 @@ jmpTrueOrFalse (iCode * ic, symbol * tlbl)
+       symbol *nlbl = newiTempLabel (NULL);
+       emitcode ("sjmp", "!tlabel", labelKey2num (nlbl->key));
+       emitLabel (tlbl);
++      t51_popBeforeIfx (ic);
+       emitcode ("ljmp", "!tlabel", labelKey2num (IC_TRUE (ic)->key));
+       emitLabel (nlbl);
+     }
+   else
+     {
++      t51_popBeforeIfx (ic);
+       emitcode ("ljmp", "!tlabel", labelKey2num (IC_FALSE (ic)->key));
+       emitLabel (tlbl);
+     }
+@@ -11779,7 +12010,8 @@ t51_loadFar (operand * op)
+ static void
+ t51FarPointerGet (operand * left, operand * result, iCode * ic, iCode * pi)
+ {
+-  sym_link *retype = getSpec (operandType (result));
++  /* only the type behind the pointer tells whether this is a bit-field: the type of
++     the other operand can come from a cast that was merged into this iCode */
+   sym_link *letype = getSpec (operandType (left));
+   int size, offset = 0;
+ 
+@@ -11789,7 +12021,7 @@ t51FarPointerGet (operand * left, operand * result, iCode * ic, iCode * pi)
+   t51_loadFar (left);
+   aopOp (result, ic, FALSE, TRUE);
+   t51_farOp = TRUE;
+-  if (IS_BITFIELD (retype) || IS_BITFIELD (letype))
++  if (IS_BITFIELD (letype))
+     genUnpackBits (result, "dptr", FPOINTER);
+   else
+     {
+@@ -12465,8 +12697,7 @@ genGenPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
+ static void
+ t51FarPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
+ {
+-  sym_link *retype = getSpec (operandType (right));
+-  sym_link *letype = getSpec (operandType (result));
++  sym_link *letype = getSpec (operandType (result));    /* as in t51FarPointerGet */
+   int size, offset = 0;
+ 
+   D (emitcode (";", "t51FarPointerSet"));
+@@ -12475,7 +12706,7 @@ t51FarPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
+   t51_loadFar (result);
+   aopOp (right, ic, FALSE, TRUE);
+   t51_farOp = TRUE;
+-  if (IS_BITFIELD (retype) || IS_BITFIELD (letype))
++  if (IS_BITFIELD (letype))
+     genPackBits (operandType (result)->next, right, "dptr", FPOINTER);
+   else
+     {
+@@ -13138,8 +13369,9 @@ genCast (iCode * ic)
+ 
+   D (emitcode (";", "genCast"));
+ 
+-  /* if they are equivalent then do nothing */
+-  if (operandsEqu (IC_RESULT (ic), IC_RIGHT (ic)))
++  /* if they are equivalent then do nothing; -mt51: not for a widening cast inside one
++     spill location, the upper bytes have to be written */
++  if (operandsEqu (IC_RESULT (ic), IC_RIGHT (ic)) && !(TARGET_IS_T51 && getSize (operandType (result)) > getSize (rtype)))
+     return;
+ 
+   /* if casting to <= size and both ruonly then do nothing */
+@@ -15185,6 +15417,44 @@ genBuiltIn (iCode * ic)
+   return;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51_fixIncDptr - MOV Rn,dir and MOV @Ri,dir directly behind      */
++/* INC DPTR read the bytes of the data pointer not selected by DPS  */
++/* as 00h on the T51 core. Runs on the final code, so that neither  */
++/* the peephole optimizer nor inline assembler can form the pair.   */
++/*-----------------------------------------------------------------*/
++static void
++t51_fixIncDptr (lineNode * head)
++{
++  static const char *const reg[] = { "dpl", "dph", "dpl1", "dph1", "dp0l", "dp0h", "dp1l", "dp1h",
++                                     "0x82", "0x83", "0x84", "0x85", NULL };
++  lineNode *pl;
++  bool after = FALSE;
++
++  for (pl = head; pl; pl = pl->next)
++    {
++      char inst[16], op1[64], op2[64];
++      int n, i;
++
++      if (pl->isDebug || pl->isComment || pl->isLabel || !pl->line)
++        continue;
++      n = sscanf (pl->line, " %15[A-Za-z] %63[^,; \t] , %63[^; \t]", inst, op1, op2);
++      if (n < 1 || strchr (pl->line, ':') && n < 2)
++        continue;
++      if (after && n == 3 && !STRCASECMP (inst, "mov") && (op1[0] == '@' || (op1[0] == 'r' || op1[0] == 'R') && isdigit (op1[1])))
++        for (i = 0; reg[i]; i++)
++          if (!STRCASECMP (op2, reg[i]))
++            {
++              lineNode *nop = newLineNode ("nop");
++              nop->ic = pl->ic;
++              connectLine (pl->prev, nop);
++              connectLine (nop, pl);
++              break;
++            }
++      after = n == 2 && !STRCASECMP (inst, "inc") && !STRCASECMP (op1, "dptr");
++    }
++}
++
+ /*-----------------------------------------------------------------*/
+ /* gen390Code - generate code for Dallas 390 based controllers     */
+ /*-----------------------------------------------------------------*/
+@@ -15208,7 +15478,7 @@ gen390Code (iCode * lic)
+   else
+     {
+       fReturnSizeDS390 = 4;
+-      fReturn = fReturn16;
++      fReturn = TARGET_IS_T51 ? fReturnT51 : fReturn16;
+       options.stack10bit = 0;
+     }
+   /* print the allocation information */
+@@ -15477,6 +15747,8 @@ gen390Code (iCode * lic)
+     peepHole (&genLine.lineHead);
+ 
+   /* now do the actual printing */
++  if (TARGET_IS_T51)
++    t51_fixIncDptr (genLine.lineHead);
+   printLine (genLine.lineHead, codeOutBuf);
+ 
+   /* destroy the line list */
+diff --git a/src/ds390/gen.h b/src/ds390/gen.h
+index d6f5e9f..e4f7cb8 100644
+--- a/src/ds390/gen.h
++++ b/src/ds390/gen.h
+@@ -56,6 +56,8 @@ typedef struct asmop
+   short size;                   /* total size */
+   unsigned code:1;              /* is in Code space */
+   unsigned paged:1;             /* in paged memory  */
++  unsigned stkResult:1;         /* -mt51: frame variable built in the return registers, stored by freeAsmop */
++  int stkOffset;                /* -mt51: its frame offset */
+   unsigned short allocated;     /* number of times allocated */
+   union
+   {
+diff --git a/src/ds390/main.c b/src/ds390/main.c
+index fd5c158..ec788f2 100644
+--- a/src/ds390/main.c
++++ b/src/ds390/main.c
+@@ -1923,9 +1923,23 @@ _t51_genXINIT (FILE * of)
+   fprintf (of, ";       _t51_genXRAMCLEAR() end\n");
+ }
+ 
++/* The startup code is in GSINIT0, which every module declares before GSINIT: so it
++   runs before the initialisers of all modules, whatever the order of the link. */
++static void
++_t51_genExtraAreas (FILE * of, bool hasMain)
++{
++  (void) hasMain;
++  tfprintf (of, "\t!area\n", HOME_NAME);
++  tfprintf (of, "\t!area\n", "GSINIT0 (CODE)");
++  tfprintf (of, "\t!area\n", "GSINIT  (CODE)");
++  tfprintf (of, "\t!area\n", "GSFINAL (CODE)");
++  tfprintf (of, "\t!area\n", CODE_NAME);
++}
++
+ static void
+ _t51_genInitStartup (FILE *of)
+ {
++  tfprintf (of, "\t!area\n", "GSINIT0 (CODE)");
+   fprintf (of, "__sdcc_gsinit_startup:\n");
+   fprintf (of, "\tmov\tsp,#__start__stack - 1\n");
+   fprintf (of, "\tmov\tdps,#0\n");
+@@ -1948,6 +1962,7 @@ _t51_genInitStartup (FILE *of)
+ 
+   if (port->genXINIT)
+     port->genXINIT (of);
++  tfprintf (of, "\t!area\n", "GSINIT  (CODE)");
+ }
+ 
+ PORT t51_port =
+@@ -2028,7 +2043,7 @@ PORT t51_port =
+     true,
+     1                           // No fancy alignments supported.
+   },
+-  { NULL, NULL },
++  { _t51_genExtraAreas, NULL },
+   0,                            // ABI revision
+   { +1, 1, 4, 1, 4, 0, 0 },     /* reent_overhead 4: caller's _spx and _bpx on the external stack */
+   { -1, FALSE },                /* no MDU: 8x8 MUL AB only */
+diff --git a/src/ds390/peeph.def b/src/ds390/peeph.def
+index 7bfb9d3..1c6cdda 100644
+--- a/src/ds390/peeph.def
++++ b/src/ds390/peeph.def
+@@ -2652,7 +2652,7 @@ replace {
+         inc     a
+ %3:
+ %10:
+-}
++} if labelOnlyHere %3 4
+ 
+ // applies to f.e. time.c
+ replace {
+@@ -2671,7 +2671,7 @@ replace {
+         inc     a
+ %3:
+ %6:
+-}
++} if labelOnlyHere %3 2
+ 
+ // applies to f.e. malloc.c
+ replace {
+@@ -2688,7 +2688,7 @@ replace {
+         inc     a
+ %3:
+ %4:
+-}
++} if labelOnlyHere %3 1
+ 
+ // applies to f.e. j = (k!=0x1000);
+ // with volatile idata long k;
+@@ -2718,7 +2718,7 @@ replace {
+         inc     a
+ %3:
+ %7:
+-}
++} if labelOnlyHere %3 4
+ 
+ // applies to f.e. j = (k!=0x1000);
+ // with volatile idata int k;
+@@ -2740,7 +2740,7 @@ replace {
+         inc     a
+ %3:
+ %7:
+-}
++} if labelOnlyHere %3 2
+ 
+ // applies to f.e. vprintf.asm (--stack-auto)
+ replace {
+@@ -2757,7 +2757,7 @@ replace {
+         inc     a
+ %3:
+ %7:
+-}
++} if labelOnlyHere %3 1
+ 
+ // applies to f.e. scott-bool1.c
+ replace {
+diff --git a/src/ds390/ralloc.c b/src/ds390/ralloc.c
+index 4bae206..2e9eeab 100644
+--- a/src/ds390/ralloc.c
++++ b/src/ds390/ralloc.c
+@@ -2729,6 +2729,36 @@ packRegsDPTRuse (operand * op)
+         }
+     }
+ 
++  /* -mt51: the value stays in the return registers only from its one definition
++     to its use, with nothing else in between. The checks below let pass a call
++     without a used result and SENDs for other calls, which overwrite them. */
++  if (TARGET_IS_T51)
++    {
++      if (bitVectnBitsOn (OP_DEFS (op)) != 1)
++        return NULL;
++      for (ic = hTabFirstItemWK (iCodeSeqhTab, OP_SYMBOL (op)->liveFrom); ic && ic->seq <= OP_SYMBOL (op)->liveTo;
++           ic = hTabNextItem (iCodeSeqhTab, &key))
++        {
++          bool uses;
++          if (ic->op == IFX)
++            uses = isOperandEqual (op, IC_COND (ic));
++          else if (ic->op == LABEL || ic->op == GOTO || ic->op == JUMPTABLE || ic->op == INLINEASM || ic->op == CRITICAL || ic->op == ENDCRITICAL)
++            uses = FALSE;
++          else if (ic->op == CALL || ic->op == PCALL)
++            uses = isOperandEqual (op, IC_RESULT (ic)) && (ic->op == CALL || !isOperandEqual (op, IC_LEFT (ic)));
++          else
++            uses = isOperandEqual (op, IC_RESULT (ic)) || isOperandEqual (op, IC_LEFT (ic)) || isOperandEqual (op, IC_RIGHT (ic));
++          if (!uses)
++            return NULL;
++          /* nor next to another value that is there already */
++          if (ic->op != IFX &&
++              (IS_SYMOP (IC_RESULT (ic)) && !isOperandEqual (op, IC_RESULT (ic)) && OP_SYMBOL (IC_RESULT (ic))->ruonly ||
++               IS_SYMOP (IC_LEFT (ic)) && !isOperandEqual (op, IC_LEFT (ic)) && OP_SYMBOL (IC_LEFT (ic))->ruonly ||
++               IS_SYMOP (IC_RIGHT (ic)) && !isOperandEqual (op, IC_RIGHT (ic)) && OP_SYMBOL (IC_RIGHT (ic))->ruonly))
++            return NULL;
++        }
++    }
++
+   /* no then go thru this guys live range */
+   dic = ic = hTabFirstItemWK (iCodeSeqhTab, OP_SYMBOL (op)->liveFrom);
+   for (; ic && ic->seq <= OP_SYMBOL (op)->liveTo; ic = hTabNextItem (iCodeSeqhTab, &key))
+@@ -2950,9 +2980,15 @@ packRegsForAccUse (iCode * ic)
+   if (IC_LEFT (uic) == NULL || IC_RIGHT (uic) == NULL)
+     goto accuse;
+ 
++  /* -mt51: A must not wait while another operand is fetched. Whether that one is
++     spilled to the external stack, where every byte goes through A, is not known yet. */
++  if (TARGET_IS_T51 && !IS_OP_LITERAL (IC_LEFT (uic)) && !IS_OP_LITERAL (IC_RIGHT (uic)))
++    return;
++
+   /* make sure this is on the left side if not
+      a '+' since '+' is commutative */
+-  if (ic->op != '+' && IC_LEFT (uic)->key != IC_RESULT (ic)->key)
++  /* -mt51: it is the operator of the use that counts (a - b with b in acc) */
++  if ((TARGET_IS_T51 ? uic->op : ic->op) != '+' && IC_LEFT (uic)->key != IC_RESULT (ic)->key)
+     return;
+ 
+   /* if the other one is not on stack then we can */
+@@ -3298,7 +3334,10 @@ packRegisters (eBBlock ** ebpp, int blockno)
+          operand being casted/ if yes then replace
+          the result of that arithmetic operation with
+          this result and get rid of the cast */
+-      if (ic->op == CAST)
++      /* -mt51: not done. The iCode taken as the definition is the first one found at
++         the start of the live range; where that is another one, the operand of the cast
++         loses its definition. */
++      if (ic->op == CAST && !TARGET_IS_T51)
+         {
+           sym_link *fromType = operandType (IC_RIGHT (ic));
+           sym_link *toType = operandType (IC_LEFT (ic));
+diff --git a/support/regression/fwk/include/testfwk.h b/support/regression/fwk/include/testfwk.h
+index ee03625..5501efa 100644
+--- a/support/regression/fwk/include/testfwk.h
++++ b/support/regression/fwk/include/testfwk.h
+@@ -85,6 +85,10 @@ void __printf(const char *szFormat, ...);
+ # define __far
+ #endif
+ 
++#if defined(__SDCC_t51)
++# define __code /* data pointers do not reach code space; const data is in xdata */
++#endif
++
+ #if defined(PORT_HOST)
+ # define __at(x)
+ #endif
+diff --git a/support/regression/ports/t51/spec.mk b/support/regression/ports/t51/spec.mk
+new file mode 100644
+index 0000000..e673ed1
+--- /dev/null
++++ b/support/regression/ports/t51/spec.mk
+@@ -0,0 +1,32 @@
++# Regression test specification for the t51 target (-mt51)
++#
++# EMU: a simulator of the T51 with the simulation SFRs of support.c, called as
++#   $(EMU) prog.ihx [--max CLOCKS]
++# e.g. the powerdrive toolchain's sdcc/test/t51sim_seg.py or a compiled equivalent:
++#   make test-t51 EMU=/path/t51sim_seg.py
++
++SIM_TIMEOUT = 240
++EMU ?= t51sim_seg.py
++EMU_PORT_FLAG = --max
++EMU_FLAGS = 4000000000
++
++LIBDIR ?= $(top_builddir)/device/lib/build/t51
++
++ifndef CROSSCOMPILING
++  SDCCFLAGS += --nostdinc -I$(INC_DIR)/mcs51 -I$(top_srcdir)
++  LINKFLAGS += --nostdlib -L$(LIBDIR)
++endif
++
++SDCCFLAGS += -mt51 --less-pedantic
++LINKFLAGS += libt51.lib libsdcc.lib liblong.lib liblonglong.lib libint.lib libfloat.lib
++
++OBJEXT = .rel
++BINEXT = .ihx
++
++# otherwise `make` deletes testfwk.rel and `make -j` will fail
++.PRECIOUS: $(PORT_CASES_DIR)/%$(OBJEXT)
++
++EXTRAS = $(PORT_CASES_DIR)/testfwk$(OBJEXT) $(PORT_CASES_DIR)/support$(OBJEXT)
++include $(srcdir)/fwk/lib/spec.mk
++
++_clean:
+diff --git a/support/regression/ports/t51/support.c b/support/regression/ports/t51/support.c
+new file mode 100644
+index 0000000..eab63d4
+--- /dev/null
++++ b/support/regression/ports/t51/support.c
+@@ -0,0 +1,25 @@
++/*-------------------------------------------------------------------------
++  support.c - startup, output and exit for the regression tests of -mt51:
++  the simulation SFRs SBUF (99h, a character) and EXIT (FEh, stop)
++-------------------------------------------------------------------------*/
++__sfr __at (0x99) t51_out;
++__sfr __at (0xFE) t51_exit;
++
++void
++_putchar (char c)
++{
++  t51_out = c;
++}
++
++void
++_initEmu (void)
++{
++}
++
++void
++_exitEmu (void)
++{
++  t51_exit = 0;
++  for (;;)
++    ;
++}
+diff --git a/support/regression/ports/t51/uCsim.cmd b/support/regression/ports/t51/uCsim.cmd
+new file mode 100644
+index 0000000..4dddcd3
+--- /dev/null
++++ b/support/regression/ports/t51/uCsim.cmd
+@@ -0,0 +1 @@
++# not used: the simulator of -mt51 takes no commands

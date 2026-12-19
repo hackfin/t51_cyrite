@@ -1,0 +1,1453 @@
+Subject: [PATCH] sdcc -mt51: code generation (16-bit external stack {SSEG,P2:Ri}, explicit DPS, segment tracking, 4-byte linear pointers split 8086-style, interrupts save the XU state, no DIV AB, T51-safe jump tables, banked calls)
+
+ src/ds390/gen.c    | 958 ++++++++++++++++++++++++++++++++++++++++++++++++++---
+ src/ds390/ralloc.c |  17 +-
+ 2 files changed, 933 insertions(+), 42 deletions(-)
+
+diff --git a/src/ds390/gen.c b/src/ds390/gen.c
+index 363f3b9..c740d28 100644
+--- a/src/ds390/gen.c
++++ b/src/ds390/gen.c
+@@ -156,7 +156,7 @@ static void saveRBank (int, iCode *, bool);
+ 
+ /* A scratch register which will be used to hold
+  * result bytes from operands in far space via DPTR2. */
+-#define DP2_RESULT_REG  "acc1"
++#define DP2_RESULT_REG  (TARGET_IS_T51 ? "__t51_acc1" : "acc1")  /* t51: an IRAM byte */
+ 
+ static unsigned char SLMask[] = { 0xFF, 0xFE, 0xFC, 0xF8, 0xF0,
+                                   0xE0, 0xC0, 0x80, 0x00
+@@ -187,6 +187,311 @@ static unsigned char SRMask[] = { 0xFF, 0x7F, 0x3F, 0x1F, 0x0F,
+                             }                                                   \
+                         }
+ 
++/*-----------------------------------------------------------------*/
++/* -mt51: emit hook and code tracking                              */
++/*                                                                 */
++/* Every line of -mt51 code passes t51_emitcode, which             */
++/*  - replaces DIV AB by LCALL __t51_divab (the T51 divider is     */
++/*    correct only inside a timing window),                        */
++/*  - puts MOV P2,__t51_p2rN in front of MOVX @rN unless P2 is     */
++/*    known to hold that page: the external stack is addressed as  */
++/*    SSEG * 4096 + P2:Ri with a 16-bit stack pointer, and the     */
++/*    page of the address in r0 / r1 lives in __t51_p2r0/1,        */
++/*  - forgets what it knows (P2 owner, segment registers) at       */
++/*    labels, calls, jumps and at the start of every iCode.        */
++/*-----------------------------------------------------------------*/
++static int t51_p2own = -1;      /* 0 / 1: P2 holds __t51_p2r0 / __t51_p2r1 */
++static bool t51_carry = FALSE;  /* this function steps r0/r1 with a carry into the page */
++
++/* segment register tracking (pointer code): what DSEG / DSEG1 hold */
++#define T51_SEG_UNKNOWN 0
++#define T51_SEG_ZERO    1       /* segment 0: the 64 KB xdata map (statics) */
++#define T51_SEG_OP      2       /* the segment of operand key t51_segkey[i] */
++static int t51_seg[2] = { T51_SEG_UNKNOWN, T51_SEG_UNKNOWN };
++static int t51_segkey[2];
++static int t51_dps;             /* DPS.0 as the emitted code leaves it */
++static bool t51_farFn;          /* this function loads DSEG with non-zero values (or is an ISR) */
++static bool t51_farOp;          /* inside a far access: DSEG holds the pointer's segment */
++
++/* Segment rule of -mt51 (see the t51 notes in main.c):
++   - DSEG = DSEG1 = 0 at every call and return (callee and caller see segment 0);
++     static data (segment 0, the 64 KB xdata map) is then reached by plain
++     MOV DPTR,#sym / MOVX.
++   - a far access loads DSEG from the pointer and leaves it; the emit hook puts
++     DSEG back to 0 before the next MOVX @DPTR of a static, a call or a return.
++   - DSEG1 is never loaded by compiled code (only by hand-written library code,
++     which restores it). */
++static void
++t51_forget (void)
++{
++  t51_p2own = -1;
++  t51_dps = 0;
++  if (t51_farFn)
++    t51_seg[0] = T51_SEG_UNKNOWN;  /* DSEG1 is never loaded by compiled code */
++}
++
++static void
++t51_segZero (int i)
++{
++  if (t51_seg[i] == T51_SEG_ZERO)
++    return;
++  emit_raw (i ? "mov\tdseg1l,#0x00" : "mov\tdsegl,#0x00");
++  emit_raw (i ? "mov\tdseg1h,#0x00" : "mov\tdsegh,#0x00");
++  t51_seg[i] = T51_SEG_ZERO;
++}
++
++static void
++t51_emitcode (const char *inst, const char *fmt, ...)
++{
++  va_list ap;
++  const char *line;
++
++  va_start (ap, fmt);
++  if (!TARGET_IS_T51)
++    {
++      va_emitcode (inst, fmt, ap);
++      va_end (ap);
++      return;
++    }
++  line = format_opcode (inst, fmt, ap);
++  va_end (ap);
++
++  if (inst && !strcmp (inst, "div"))
++    {
++      emit_raw ("lcall\t__t51_divab\t; no DIV AB on the T51");
++      dbuf_free (line);
++      return;
++    }
++  if (inst && (!strcmp (inst, "inc") || !strcmp (inst, "dec")) && fmt && !strcmp (fmt, "dps"))
++    {
++      /* DPS has one bit on the T51: explicit writes only */
++      dbuf_free (line);
++      emit_raw (inst[0] == 'i' ? "mov\tdps,#1" : "mov\tdps,#0");
++      t51_dps = inst[0] == 'i';
++      return;
++    }
++  if (inst && !strcmp (inst, "movx"))
++    {
++      const char *at = strstr (line, "@r");
++      if (at && (at[2] == '0' || at[2] == '1'))
++        {
++          int n = at[2] - '0';
++          if (t51_p2own != n)
++            emit_raw (n ? "mov\tp2,__t51_p2r1" : "mov\tp2,__t51_p2r0");
++          t51_p2own = n;
++        }
++      else if (strstr (line, "@dptr") && !(t51_farOp && t51_dps == 0))
++        t51_segZero (t51_dps);  /* a static: segment 0 */
++    }
++  else if (inst && (!strcmp (inst, "lcall") || !strcmp (inst, "acall") || !strcmp (inst, "ret")))
++    {
++      t51_segZero (0);
++      t51_segZero (1);
++    }
++  emit_raw (line);
++  if (inst && fmt && !strcmp (inst, "mov") && !strncmp (line, "mov\tdps,#", 9))
++    t51_dps = (int) (strtol (line + 9, NULL, 0) & 1);
++  else if (inst && fmt && !strcmp (inst, "pop") && !strcmp (fmt, "dps"))
++    t51_dps = 0;              /* ISR epilogue: the interrupted code's DPS (we never look again) */
++  if (!inst || !*inst)
++    {
++      if (fmt && *fmt != ';')
++        t51_forget ();          /* a label */
++    }
++  else if (!strcmp (inst, "lcall") || !strcmp (inst, "acall"))
++    {
++      t51_p2own = -1;           /* the callee may use P2; DSEG/DSEG1 come back 0, DPS 0 */
++      t51_dps = 0;
++      t51_seg[0] = t51_seg[1] = T51_SEG_ZERO;
++    }
++  else if (!strcmp (inst, "ljmp") ||
++           !strcmp (inst, "ajmp") || !strcmp (inst, "sjmp") || !strcmp (inst, "jmp") ||
++           !strcmp (inst, "ret") || !strcmp (inst, "reti"))
++    {
++      t51_forget ();
++    }
++  else if ((!strcmp (inst, "mov") || !strcmp (inst, "inc") || !strcmp (inst, "dec") ||
++            !strcmp (inst, "pop")) && fmt && strstr (line, "__t51_p2r"))
++    {
++      /* a page byte changed: P2 must be reloaded */
++      const char *op = strchr (line, '\t');
++      if (op && !strncmp (op + 1, "__t51_p2r", 9))
++        t51_p2own = -1;
++    }
++  else if (fmt && (!strcmp (inst, "mov") || !strcmp (inst, "pop")) && strstr (line, "\tp2,"))
++    t51_p2own = -1;
++  else if (fmt && (strstr (line, "\tdseg") || strstr (line, "\tdps,")))
++    {
++      /* a segment register written outside the tracker */
++      const char *op = strchr (line, '\t');
++      if (op && !strncmp (op + 1, "dseg1", 5))
++        t51_seg[1] = T51_SEG_UNKNOWN;
++      else if (op && !strncmp (op + 1, "dseg", 4))
++        t51_seg[0] = T51_SEG_UNKNOWN;
++    }
++  dbuf_free (line);
++}
++
++static void
++t51_emitLabel (const symbol *tlbl)
++{
++  emitLabel (tlbl);
++  if (TARGET_IS_T51)
++    t51_forget ();
++}
++
++#define emitcode t51_emitcode
++#define emitLabel t51_emitLabel
++
++/* -mt51: step the external-stack pointer register rN by one byte,
++   carrying into its page byte __t51_p2rN. A, C and the other flags are
++   preserved (XCH / INC / JNZ only). */
++static void
++t51_ptrStep (const char *rname, int up)
++{
++  symbol *tlbl = newiTempLabel (NULL);
++  emitcode ("xch", "a,%s", rname);
++  if (up)
++    {
++      emitcode ("inc", "a");
++      emitcode ("jnz", "!tlabel", labelKey2num (tlbl->key));
++      emitcode ("inc", "__t51_p2r%c", rname[1]);
++      emitLabel (tlbl);
++    }
++  else
++    {
++      emitcode ("jnz", "!tlabel", labelKey2num (tlbl->key));
++      emitcode ("dec", "__t51_p2r%c", rname[1]);
++      emitLabel (tlbl);
++      emitcode ("dec", "a");
++    }
++  emitcode ("xch", "a,%s", rname);
++}
++
++/* step an R0/R1 asmop pointer; paged (external stack) pointers carry */
++static void
++aopPtrStep (asmop * aop, int up)
++{
++  if (TARGET_IS_T51 && aop->paged && t51_carry)
++    t51_ptrStep (aop->aopu.aop_ptr->name, up);
++  else
++    emitcode (up ? "inc" : "dec", "%s", aop->aopu.aop_ptr->name);
++}
++
++/* -mt51: 16-bit external stack pointer _spx changed by n. The byte order
++   keeps it usable by an interrupt at every point: growing, the high byte is
++   written first (an interrupted reader sees a value >= the old top);
++   shrinking, the low byte is written first (it sees a value >= the new top).
++   Uses A and C. */
++static void
++t51_spxAdd (int n)
++{
++  while (n > 0)
++    {
++      int k = n > 255 ? 255 : n;
++      symbol *tlbl = newiTempLabel (NULL);
++      emitcode ("mov", "a,_spx");
++      emitcode ("add", "a,#!constbyte", (unsigned) k);
++      emitcode ("jnc", "!tlabel", labelKey2num (tlbl->key));
++      emitcode ("inc", "(_spx + 1)");
++      emitLabel (tlbl);
++      emitcode ("mov", "_spx,a");
++      n -= k;
++    }
++}
++
++static void
++t51_spxSub (int n)
++{
++  while (n > 0)
++    {
++      int k = n > 255 ? 255 : n;
++      symbol *tlbl = newiTempLabel (NULL);
++      emitcode ("mov", "a,_spx");
++      emitcode ("clr", "c");
++      emitcode ("subb", "a,#!constbyte", (unsigned) k);
++      emitcode ("mov", "_spx,a");
++      emitcode ("jnc", "!tlabel", labelKey2num (tlbl->key));
++      emitcode ("dec", "(_spx + 1)");
++      emitLabel (tlbl);
++      n -= k;
++    }
++}
++
++/* -mt51 frame on the external stack (grows up, SSEG * 4096 + P2:Ri):
++     [stack params, P bytes, pushed by the caller] [caller's _spx] [caller's _bpx]
++     <- _bpx [locals, spills: L bytes] <- _spx
++   __t51_enter (library) keeps the whole frame inside one 256-byte page: if it
++   would straddle a page it moves the P parameter bytes to the next page.
++   Then every byte of a frame variable is reached with a plain INC/DEC of
++   r0/r1, without a carry into P2. Functions whose frame cannot fit a page
++   (P + 4 + L > 255) or whose parameter size is unknown (varargs) are not
++   moved (P = 0FFh) and step r0/r1 with a carry into the page (t51_carry).
++   The helpers keep A, B, DPL, DPH (first parameter, return value) and C. */
++
++static int
++t51_stackParmBytes (sym_link * ftype)
++{
++  value *val;
++  int n = 0;
++
++  for (val = FUNC_ARGS (ftype); val; val = val->next)
++    if (val->sym && val->sym->onStack && !IS_REGPARM (val->sym->etype))
++      n += getSize (val->sym->type);
++  return n;
++}
++
++static void
++t51_xframeEnter (symbol * sym, sym_link * ftype)
++{
++  int p = t51_stackParmBytes (ftype);
++  int l = sym->xstack;
++
++  t51_carry = IFFUNC_HASVARARGS (ftype) || (p + 4 + l > 255);
++  emitcode ("mov", "r0,#!constbyte", t51_carry ? 0xffu : (unsigned) p);
++  emitcode ("mov", "r1,#!constbyte", (unsigned) (l & 0xff));
++  emitcode ("mov", "r2,#!constbyte", (unsigned) ((l >> 8) & 0xff));
++  emitcode ("lcall", "__t51_enter");
++}
++
++static void
++t51_xframeLeave (void)
++{
++  emitcode ("lcall", "__t51_leave");
++}
++
++/* -mt51: rN:__t51_p2rN = _bpx + offset (external stack, 16 bits) */
++static void
++t51_xstkAddr (const char *rname, int offset, bool accuse)
++{
++  if (!t51_carry && offset >= -4 && offset <= 4)
++    {
++      /* the frame is inside one page: step the low byte, A untouched */
++      emitcode ("mov", "%s,_bpx", rname);
++      emitcode ("mov", "__t51_p2r%c,(_bpx + 1)", rname[1]);
++      for (; offset > 0; offset--)
++        emitcode ("inc", "%s", rname);
++      for (; offset < 0; offset++)
++        emitcode ("dec", "%s", rname);
++      return;
++    }
++  if (accuse)
++    emitcode ("push", "acc");
++  emitcode ("mov", "a,_bpx");
++  emitcode ("add", "a,#!constbyte", (unsigned) (offset & 0xff));
++  emitcode ("mov", "%s,a", rname);
++  if (!t51_carry)
++    emitcode ("mov", "__t51_p2r%c,(_bpx + 1)", rname[1]);   /* frame inside one page */
++  else
++    {
++      emitcode ("mov", "a,(_bpx + 1)");
++      emitcode ("addc", "a,#!constbyte", (unsigned) ((offset >> 8) & 0xff));
++      emitcode ("mov", "__t51_p2r%c,a", rname[1]);
++    }
++  if (accuse)
++    emitcode ("pop", "acc");
++}
++
+ static int _currentDPS;         /* Current processor DPS. */
+ static int _desiredDPS;         /* DPS value compiler thinks we should be using. */
+ static int _lazyDPS = 0;        /* if non-zero, we are doing lazy evaluation of DPS changes. */
+@@ -402,6 +707,8 @@ getFreePtr (iCode * ic, asmop ** aopp, bool result)
+       if (!_G.r0Pushed)
+         {
+           emitpush (REG_WITH_INDEX (R0_IDX)->dname);
++          if (TARGET_IS_T51)
++            emitpush ("__t51_p2r0");
+           _G.r0Pushed++;
+         }
+ 
+@@ -419,6 +726,8 @@ getFreePtr (iCode * ic, asmop ** aopp, bool result)
+       if (!_G.r1Pushed)
+         {
+           emitpush (REG_WITH_INDEX (R1_IDX)->dname);
++          if (TARGET_IS_T51)
++            emitpush ("__t51_p2r1");
+           _G.r1Pushed++;
+         }
+ 
+@@ -678,7 +987,12 @@ aopForSym (iCode * ic, symbol * sym, bool result, bool useDP2)
+          the pointer register */
+       if (aop->type != AOP_STK)
+         {
+-          if (sym->onStack)
++          if (sym->onStack && TARGET_IS_T51 && space->paged)
++            {
++              /* external stack: 16-bit address bp + offset, page in __t51_p2rN */
++              t51_xstkAddr (aop->aopu.aop_ptr->name, sym->stack, accuse);
++            }
++          else if (sym->onStack)
+             {
+               signed char offset = ((sym->stack < 0) ?
+                                     ((signed char) (sym->stack - _G.nRegsSaved)) : ((signed char) sym->stack)) & 0xff;
+@@ -1239,7 +1553,9 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+         {
+           if (pop)
+             {
+-              emitpop ("ar0");
++              if (TARGET_IS_T51)
++            emitpop ("__t51_p2r0");
++          emitpop ("ar0");
+               _G.r0Pushed--;
+             }
+         }
+@@ -1251,7 +1567,9 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+         {
+           if (pop)
+             {
+-              emitpop ("ar1");
++              if (TARGET_IS_T51)
++            emitpop ("__t51_p2r1");
++          emitpop ("ar1");
+               _G.r1Pushed--;
+             }
+         }
+@@ -1297,11 +1615,15 @@ freeAsmop (operand * op, asmop * aaop, iCode * ic, bool pop)
+       freeAsmop (op, NULL, ic, TRUE);
+       if (_G.r1Pushed)
+         {
++          if (TARGET_IS_T51)
++            emitpop ("__t51_p2r1");
+           emitpop ("ar1");
+           _G.r1Pushed--;
+         }
+       if (_G.r0Pushed)
+         {
++          if (TARGET_IS_T51)
++            emitpop ("__t51_p2r0");
+           emitpop ("ar0");
+           _G.r0Pushed--;
+         }
+@@ -1349,6 +1671,8 @@ static int saveAccWarn = DEFAULT_ACC_WARNING;
+ static int
+ opIsGptr (operand * op)
+ {
++  if (TARGET_IS_T51)
++    return 0;                   /* -mt51: generic pointers carry no tag byte */
+   if (op && (AOP_SIZE (op) == GPTRSIZE) && IS_GENPTR (operandType (op)))
+     {
+       return 1;
+@@ -1470,18 +1794,26 @@ aopGet (operand * oper, int offset, bool bit16, bool dname, char *saveAcc)
+           /* if we need to increment it */
+           while (offset > aop->coff)
+             {
+-              emitcode ("inc", "%s", aop->aopu.aop_ptr->name);
++              aopPtrStep (aop, 1);
+               aop->coff++;
+             }
+ 
+           while (offset < aop->coff)
+             {
+-              emitcode ("dec", "%s", aop->aopu.aop_ptr->name);
++              aopPtrStep (aop, 0);
+               aop->coff--;
+             }
+ 
+           aop->coff = offset;
+-          if (aop->paged)
++          if (aop->paged && saveAcc && TARGET_IS_T51)
++            {
++              /* keep A: the byte goes to saveAcc */
++              emitcode ("xch", "a,%s", saveAcc);
++              emitcode ("movx", "a,@%s", aop->aopu.aop_ptr->name);
++              emitcode ("xch", "a,%s", saveAcc);
++              dbuf_append_str (&dbuf, saveAcc);
++            }
++          else if (aop->paged)
+             {
+               emitcode ("movx", "a,@%s", aop->aopu.aop_ptr->name);
+               dbuf_append_str (&dbuf, dname ? "acc" : "a");
+@@ -1823,12 +2155,12 @@ aopPut (operand * result, const char *s, int offset)
+       while (offset > aop->coff)
+         {
+           aop->coff++;
+-          emitcode ("inc", "%s", aop->aopu.aop_ptr->name);
++          aopPtrStep (aop, 1);
+         }
+       while (offset < aop->coff)
+         {
+           aop->coff--;
+-          emitcode ("dec", "%s", aop->aopu.aop_ptr->name);
++          aopPtrStep (aop, 0);
+         }
+       aop->coff = offset;
+ 
+@@ -2023,7 +2355,7 @@ reAdjustPreg (asmop * aop)
+     case AOP_R0:
+     case AOP_R1:
+       while (aop->coff--)
+-        emitcode ("dec", "%s", aop->aopu.aop_ptr->name);
++        aopPtrStep (aop, 0);
+       break;
+     case AOP_DPTR:
+     case AOP_DPTR2:
+@@ -2054,7 +2386,7 @@ getDataSize (operand * op)
+ {
+   int size = AOP_SIZE (op);
+ 
+-  if (size == GPTRSIZE)
++  if (size == GPTRSIZE && !TARGET_IS_T51)
+     {
+       sym_link *type = operandType (op);
+       if (IS_GENPTR (type))
+@@ -2469,7 +2801,7 @@ savermask (bitVect * rs_mask)
+ {
+   int i;
+ 
+-  if (options.useXstack)
++  if (options.useXstack && !TARGET_IS_T51)
+     {
+       if (bitVectBitValue (rs_mask, R0_IDX))
+         emitcode ("mov", "b,r0");
+@@ -2565,7 +2897,7 @@ unsavermask (bitVect * rs_mask)
+ {
+   int i;
+ 
+-  if (options.useXstack)
++  if (options.useXstack && !TARGET_IS_T51)
+     {
+       emitcode ("mov", "r0,%s", spname);
+       for (i = ds390_nRegs; i >= 0; i--)
+@@ -2741,7 +3073,23 @@ genXpush (iCode * ic)
+ 
+   size = AOP_SIZE (IC_LEFT (ic));
+ 
+-  if (size == 1)
++  if (TARGET_IS_T51)
++    {
++      /* 16-bit external stack: rN:__t51_p2rN = _spx, allocate first, then fill */
++      emitcode ("mov", "%s,_spx", r->name);
++      emitcode ("mov", "__t51_p2r%c,(_spx + 1)", r->name[1]);
++      t51_spxAdd (size);
++      _startLazyDPSEvaluation ();
++      while (size--)
++        {
++          MOVA (aopGet (IC_LEFT (ic), offset++, FALSE, FALSE, NULL));
++          emitcode ("movx", "@%s,a", r->name);
++          if (size)
++            t51_ptrStep (r->name, 1);
++        }
++      _endLazyDPSEvaluation ();
++    }
++  else if (size == 1)
+     {
+       MOVA (aopGet (IC_LEFT (ic), 0, FALSE, FALSE, NULL));
+       emitcode ("mov", "%s,_spx", r->name);
+@@ -2994,7 +3342,7 @@ saveRBank (int bank, iCode * ic, bool pushPsw)
+   asmop *aop = NULL;
+   reg_info *r = NULL;
+ 
+-  if (options.useXstack)
++  if (options.useXstack && !TARGET_IS_T51)
+     {
+       if (!ic)
+         {
+@@ -3015,7 +3363,7 @@ saveRBank (int bank, iCode * ic, bool pushPsw)
+ 
+   for (i = 0; i < 8; i++)       /* only R0-R7 needs saving */
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("mov", "a,(%s+%d)", regs390[i].base, 8 * bank + regs390[i].offset);
+           emitcode ("movx", "@%s,a", r->name);
+@@ -3028,7 +3376,7 @@ saveRBank (int bank, iCode * ic, bool pushPsw)
+ 
+   if (ds390_nBitRegs > 0)
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("mov", "a,bits");
+           emitcode ("movx", "@%s,a", r->name);
+@@ -3044,7 +3392,7 @@ saveRBank (int bank, iCode * ic, bool pushPsw)
+ 
+   if (pushPsw)
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("mov", "a,psw");
+           emitcode ("movx", "@%s,a", r->name);
+@@ -3078,7 +3426,7 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
+   asmop *aop = NULL;
+   reg_info *r = NULL;
+ 
+-  if (options.useXstack)
++  if (options.useXstack && !TARGET_IS_T51)
+     {
+       if (!ic)
+         {
+@@ -3095,7 +3443,7 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
+ 
+   if (popPsw)
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("dec", "%s", r->name);
+           emitcode ("movx", "a,@%s", r->name);
+@@ -3109,7 +3457,7 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
+ 
+   if (ds390_nBitRegs > 0)
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("dec", "%s", r->name);
+           emitcode ("movx", "a,@%s", r->name);
+@@ -3123,7 +3471,7 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
+ 
+   for (i = 7; i >= 0; i--)      /* only R7-R0 needs to be popped */
+     {
+-      if (options.useXstack)
++      if ((options.useXstack && !TARGET_IS_T51))
+         {
+           emitcode ("dec", "%s", r->name);
+           emitcode ("movx", "a,@%s", r->name);
+@@ -3137,7 +3485,7 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
+         }
+     }
+ 
+-  if (options.useXstack)
++  if ((options.useXstack && !TARGET_IS_T51))
+     {
+       emitcode ("mov", "_spx,%s", r->name);
+     }
+@@ -3362,7 +3710,28 @@ genCall (iCode * ic)
+     }
+ 
+   /* make the call */
+-  if (IS_LITERAL (etype))
++  if (TARGET_IS_T51 && IFFUNC_ISBANKEDCALL (dtype))
++    {
++      /* -mt51 code banking (abi T5): R0/R1 = address, R2 = bank (bits 16..23
++         of the link address n*10000h + 8000h); the trampoline switches CBL */
++      if (IS_LITERAL (etype))
++        {
++          unsigned long v = ulFromVal (OP_VALUE (IC_LEFT (ic)));
++          emitcode ("mov", "r0,#0x%02lx", v & 0xff);
++          emitcode ("mov", "r1,#0x%02lx", (v >> 8) & 0xff);
++          emitcode ("mov", "r2,#0x%02lx", (v >> 16) & 0xff);
++        }
++      else
++        {
++          const char *name = (OP_SYMBOL (IC_LEFT (ic))->rname[0] ?
++                              OP_SYMBOL (IC_LEFT (ic))->rname : OP_SYMBOL (IC_LEFT (ic))->name);
++          emitcode ("mov", "r0,#%s", name);
++          emitcode ("mov", "r1,#(%s >> 8)", name);
++          emitcode ("mov", "r2,#(%s >> 16)", name);
++        }
++      emitcode ("lcall", "__sdcc_banked_call");
++    }
++  else if (IS_LITERAL (etype))
+     {
+       if (options.model == MODEL_FLAT24)
+         emitcode ("lcall", "0x%06X", ulFromVal (OP_VALUE (IC_LEFT (ic))));
+@@ -3417,7 +3786,11 @@ genCall (iCode * ic)
+       else
+         {
+           bool pushedB = pushB ();
++          if (TARGET_IS_T51)
++            _G.accInUse++;      /* A holds a byte of the return value */
+           aopOp (IC_RESULT (ic), ic, FALSE, TRUE);
++          if (TARGET_IS_T51)
++            _G.accInUse--;
+           popB (pushedB);
+ 
+           accuse = assignResultValue (IC_RESULT (ic), IC_LEFT (ic));
+@@ -3427,7 +3800,19 @@ genCall (iCode * ic)
+     }
+ 
+   /* adjust the stack for parameters if required */
+-  if (ic->parmBytes)
++  if (ic->parmBytes && TARGET_IS_T51)
++    {
++      /* -mt51: parameters were pushed on the external stack */
++      if (IS_BIT (OP_SYM_ETYPE (IC_LEFT (ic))) && IS_BIT (OP_SYM_ETYPE (IC_RESULT (ic))) && !assignResultGenerated)
++        {
++          emitcode ("mov", "F0,c");
++          resultInF0 = TRUE;
++        }
++      emitcode ("push", "acc");
++      t51_spxSub (ic->parmBytes);
++      emitcode ("pop", "acc");
++    }
++  else if (ic->parmBytes)
+     {
+       int i;
+       if (options.stack10bit)
+@@ -3475,7 +3860,7 @@ genCall (iCode * ic)
+ 
+               /* unsaveRegisters from xstack needs acc, but */
+               /* unsaveRegisters from stack needs this popped */
+-              if (accPushed && !options.useXstack)
++              if (accPushed && !(options.useXstack && !TARGET_IS_T51))
+                 {
+                   emitpop ("acc");
+                   accPushed = FALSE;
+@@ -3490,7 +3875,7 @@ genCall (iCode * ic)
+   /* if we had saved some registers then unsave them */
+   if (ic->regsSaved && !IFFUNC_CALLEESAVES (dtype))
+     {
+-      if (accuse && !accPushed && options.useXstack)
++      if (accuse && !accPushed && (options.useXstack && !TARGET_IS_T51))
+         {
+           /* xstack needs acc, but doesn't touch normal stack */
+           emitpush ("acc");
+@@ -3545,6 +3930,32 @@ genPcall (iCode * ic)
+       restoreBank = TRUE;
+     }
+ 
++  if (TARGET_IS_T51)
++    {
++      /* -mt51: a function pointer is {addr16, bank8}; every indirect call goes
++         through the bank trampoline (common and banked targets alike) */
++      int i;
++      aopOp (IC_LEFT (ic), ic, FALSE, FALSE);
++      _startLazyDPSEvaluation ();
++      for (i = 0; i < 3; i++)
++        {
++          MOVA (aopGet (IC_LEFT (ic), i, FALSE, FALSE, NULL));
++          emitcode ("push", "acc");
++        }
++      _endLazyDPSEvaluation ();
++      freeAsmop (IC_LEFT (ic), NULL, ic, TRUE);
++      if (_G.sendSet)
++        {
++          genSend (reverseSet (_G.sendSet));
++          _G.sendSet = NULL;
++        }
++      emitcode ("pop", "ar2");
++      emitcode ("pop", "ar1");
++      emitcode ("pop", "ar0");
++      emitcode ("lcall", "__sdcc_banked_call");
++      goto t51_called;
++    }
++
+   /* push the return address on to the stack */
+   emitcode ("mov", "a,#!tlabel", labelKey2num (rlbl->key));
+   emitpush ("acc");
+@@ -3570,6 +3981,7 @@ genPcall (iCode * ic)
+   /* make the call */
+   emitcode ("ret", "");
+   emitLabel (rlbl);
++t51_called:
+ 
+   /* if we need assign a result value */
+   if ((IS_ITEMP (IC_RESULT (ic)) &&
+@@ -3586,7 +3998,19 @@ genPcall (iCode * ic)
+     }
+ 
+   /* adjust the stack for parameters if required */
+-  if (ic->parmBytes)
++  if (ic->parmBytes && TARGET_IS_T51)
++    {
++      /* -mt51: parameters were pushed on the external stack */
++      if (IS_BIT (OP_SYM_ETYPE (IC_LEFT (ic))) && IS_BIT (OP_SYM_ETYPE (IC_RESULT (ic))))
++        {
++          emitcode ("mov", "F0,c");
++          resultInF0 = TRUE;
++        }
++      emitcode ("push", "acc");
++      t51_spxSub (ic->parmBytes);
++      emitcode ("pop", "acc");
++    }
++  else if (ic->parmBytes)
+     {
+       int i;
+       if (options.stack10bit)
+@@ -3696,6 +4120,35 @@ inExcludeList (char *s)
+   return isinSetWith (options.excludeRegsSet, s, regsCmp);
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51_scanFar - does the function load a non-zero DSEG (a far      */
++/*               access through a pointer that is not a static)     */
++/*-----------------------------------------------------------------*/
++static bool
++t51_scanFar (iCode * fic)
++{
++  iCode *ic;
++
++  for (ic = fic->next; ic && ic->op != ENDFUNCTION; ic = ic->next)
++    {
++      operand *op = NULL;
++      sym_link *type;
++
++      if (POINTER_GET (ic))
++        op = IC_LEFT (ic);
++      else if (POINTER_SET (ic))
++        op = IC_RESULT (ic);
++      if (!op)
++        continue;
++      if (IS_SYMOP (op) && OP_SYMBOL (op)->remat)
++        continue;
++      type = operandType (op);
++      if (!IS_PTR (type) || DCL_TYPE (type) == FPOINTER || DCL_TYPE (type) == GPOINTER)
++        return TRUE;
++    }
++  return FALSE;
++}
++
+ /*-----------------------------------------------------------------*/
+ /* genFunction - generated code for function entry                 */
+ /*-----------------------------------------------------------------*/
+@@ -3720,6 +4173,16 @@ genFunction (iCode * ic)
+   ftype = operandType (IC_LEFT (ic));
+   _G.currentFunc = sym;
+ 
++  if (TARGET_IS_T51)
++    {
++      /* segment state at entry: 0 (ABI), unknown in an interrupt */
++      t51_farFn = t51_scanFar (ic);
++      t51_seg[0] = t51_seg[1] = IFFUNC_ISISR (ftype) ? T51_SEG_UNKNOWN : T51_SEG_ZERO;
++      t51_dps = 0;
++      t51_p2own = -1;
++      t51_farOp = FALSE;
++    }
++
+   if (IFFUNC_ISNAKED (ftype))
+     {
+       emitcode (";", "naked function: no prologue.");
+@@ -3760,6 +4223,33 @@ genFunction (iCode * ic)
+         emitpush ("dpl");
+       if (!inExcludeList ("dph"))
+         emitpush ("dph");
++      if (TARGET_IS_T51)
++        {
++          /* the state the T51 adds outside the core: DPTR1, the segment
++             registers (as PUSH DS / PUSH ES on the 8086, abi T13.6: SSEG
++             included, so a handler that switches the task stack restores the
++             interrupted one), P2 (external stack page) and the compiler's
++             scratch bytes. */
++          emitpush ("dps");
++          emitcode ("mov", "dps,#0");
++          emitpush ("dpl1");
++          emitpush ("dph1");
++          emitpush ("dsegl");
++          emitpush ("dsegh");
++          emitpush ("dseg1l");
++          emitpush ("dseg1h");
++          emitpush ("ssegl");
++          emitpush ("ssegh");
++          emitpush ("p2");
++          emitpush ("__t51_p2r0");
++          emitpush ("__t51_p2r1");
++          emitpush (DP2_RESULT_REG);
++          /* the handler's own accesses: segment 0, as in any function */
++          t51_seg[0] = t51_seg[1] = T51_SEG_UNKNOWN;
++          t51_segZero (0);
++          t51_segZero (1);
++          t51_p2own = -1;
++        }
+       if (options.model == MODEL_FLAT24 && !inExcludeList ("dpx"))
+         {
+           emitpush ("dpx");
+@@ -3879,7 +4369,7 @@ genFunction (iCode * ic)
+                     }
+                 }
+ 
+-              if (banksToSave && options.useXstack)
++              if (banksToSave && (options.useXstack && !TARGET_IS_T51))
+                 {
+                   /* Since we aren't passing it an ic,
+                    * saveRBank will assume r0 is available to abuse.
+@@ -3936,7 +4426,25 @@ genFunction (iCode * ic)
+       emitcode ("mov", "psw,#!constbyte", (unsigned)((FUNC_REGBANK (sym->type) << 3) & 0x00ffu));
+     }
+ 
+-  if (fReentrant && (sym->stack || FUNC_HASSTACKPARM (sym->type)))
++  if (TARGET_IS_T51)
++    {
++      /* external-stack frame (parameters, locals, spills) */
++      t51_carry = FALSE;
++      if (fReentrant && (sym->xstack || FUNC_HASSTACKPARM (sym->type)))
++        t51_xframeEnter (sym, sym->type);
++      /* locals left on the IRAM stack (normally none) */
++      if (sym->stack)
++        {
++          int i = sym->stack;
++          if (i > 64)
++            werror (W_STACK_OVERFLOW, sym->name);
++          emitcode ("push", "_bp");
++          emitcode ("mov", "_bp,sp");
++          while (i--)
++            emitcode ("inc", "sp");
++        }
++    }
++  else if (fReentrant && (sym->stack || FUNC_HASSTACKPARM (sym->type)))
+     {
+       if (options.stack10bit)
+         {
+@@ -3965,7 +4473,7 @@ genFunction (iCode * ic)
+     }
+ 
+   /* adjust the stack for the function */
+-  if (sym->stack)
++  if (sym->stack && !TARGET_IS_T51)
+     {
+       int i = sym->stack;
+       if (options.stack10bit)
+@@ -4012,7 +4520,7 @@ genFunction (iCode * ic)
+         }
+     }
+ 
+-  if (sym->xstack)
++  if (sym->xstack && !TARGET_IS_T51)
+     {
+ 
+       emitcode ("mov", "a,_spx");
+@@ -4072,6 +4580,18 @@ genEndFunction (iCode * ic)
+         }
+     }
+ 
++  if (TARGET_IS_T51)
++    {
++      if (sym->stack)
++        {
++          emitcode ("mov", "sp,_bp");
++          emitcode ("pop", "_bp");
++        }
++      if ((IFFUNC_ISREENT (sym->type) || options.stackAuto) && (sym->xstack || FUNC_HASSTACKPARM (sym->type)))
++        t51_xframeLeave ();
++    }
++  else
++    {
+   if ((IFFUNC_ISREENT (sym->type) || options.stackAuto) && (sym->stack || FUNC_HASSTACKPARM (sym->type)))
+     {
+ 
+@@ -4122,11 +4642,12 @@ genEndFunction (iCode * ic)
+             }
+         }
+     }
++    }
+ 
+   /* restore the register bank  */
+   if (FUNC_REGBANK (sym->type) || IFFUNC_ISISR (sym->type))
+     {
+-      if (!FUNC_REGBANK (sym->type) || !IFFUNC_ISISR (sym->type) || !options.useXstack)
++      if (!FUNC_REGBANK (sym->type) || !IFFUNC_ISISR (sym->type) || !(options.useXstack && !TARGET_IS_T51))
+         {
+           /* Special case of ISR using non-zero bank with useXstack
+            * is handled below.
+@@ -4195,7 +4716,7 @@ genEndFunction (iCode * ic)
+                 }
+             }
+ 
+-          if (options.useXstack)
++          if ((options.useXstack && !TARGET_IS_T51))
+             {
+               /* Restore bank AFTER calling unsaveRBank,
+                * since it can trash r0.
+@@ -4216,6 +4737,22 @@ genEndFunction (iCode * ic)
+           emitpop ("dps");
+           emitpop ("dpx");
+         }
++      if (TARGET_IS_T51)
++        {
++          emitpop (DP2_RESULT_REG);
++          emitpop ("__t51_p2r1");
++          emitpop ("__t51_p2r0");
++          emitpop ("p2");
++          emitpop ("ssegh");
++          emitpop ("ssegl");
++          emitpop ("dseg1h");
++          emitpop ("dseg1l");
++          emitpop ("dsegh");
++          emitpop ("dsegl");
++          emitpop ("dph1");
++          emitpop ("dpl1");
++          emitpop ("dps");
++        }
+       if (!inExcludeList ("dph"))
+         emitpop ("dph");
+       if (!inExcludeList ("dpl"))
+@@ -4918,12 +5455,47 @@ aopOp3 (iCode * ic)
+ // that the IC_RESULT operand is not aopOp'd.
+ //
+ #define AOP_OP_3_NOFATAL(ic, rc) \
+-            do { rc = !aopOp3(ic); } while (0)
++            do { rc = !aopOp3(ic); t51_accFix (ic); } while (0)
+ 
+ // aopOp the left & right operands of an ic.
+ #define AOP_OP_2(ic) \
+     aopOp (IC_RIGHT (ic), ic, FALSE, IS_OP_RUONLY (IC_LEFT (ic))); \
+-    aopOp (IC_LEFT (ic), ic, FALSE, AOP_USESDPTR (IC_RIGHT (ic)));
++    aopOp (IC_LEFT (ic), ic, FALSE, AOP_USESDPTR (IC_RIGHT (ic))); \
++    t51_accFix (ic);
++
++/* -mt51: an operand held partly in A (a function result: dpl, dph, b, a)
++   next to a second operand: park the A byte in __t51_acc1 before the byte
++   loop clobbers A. */
++static void
++t51_accFix1 (operand * x, operand * y)
++{
++  int k;
++  bool saved = FALSE;
++
++  if (!x || !y || !IS_SYMOP (x) && !AOP (x) || !AOP (x) || !AOP (y))
++    return;
++  /* any two-operand byte loop may load A first (clr a / mov a,#lit / the
++     other operand), not only operands that need A for their own access */
++  if (AOP_TYPE (x) != AOP_STR)
++    return;
++  for (k = 0; k < AOP_SIZE (x) && k < 5; k++)
++    if (AOP (x)->aopu.aop_str[k] && EQ (AOP (x)->aopu.aop_str[k], "a"))
++      {
++        if (!saved)
++          emitcode ("mov", "__t51_acc1,a");
++        saved = TRUE;
++        AOP (x)->aopu.aop_str[k] = "__t51_acc1";
++      }
++}
++
++static void
++t51_accFix (iCode * ic)
++{
++  if (!TARGET_IS_T51)
++    return;
++  t51_accFix1 (IC_LEFT (ic), IC_RIGHT (ic));
++  t51_accFix1 (IC_RIGHT (ic), IC_LEFT (ic));
++}
+ 
+ // convienience macro.
+ #define AOP_SET_LOCALS(ic) \
+@@ -4976,7 +5548,7 @@ genPlus (iCode * ic)
+   D (emitcode (";", "genPlus"));
+ 
+   /* special cases :- */
+-  if (IS_OP_RUONLY (IC_LEFT (ic)) && isOperandLiteral (IC_RIGHT (ic)) && IS_OP_RUONLY (IC_RESULT (ic)))
++  if (!TARGET_IS_T51 && IS_OP_RUONLY (IC_LEFT (ic)) && isOperandLiteral (IC_RIGHT (ic)) && IS_OP_RUONLY (IC_RESULT (ic)))
+     {
+       aopOp (IC_RIGHT (ic), ic, TRUE, FALSE);
+       size = (int) ulFromVal (AOP (IC_RIGHT (ic))->aopu.aop_lit);
+@@ -11102,6 +11674,145 @@ genGenPointerGet (operand * left, operand * result, iCode * ic, iCode * pi)
+   freeAsmop (left, NULL, ic, TRUE);
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* -mt51 far access: a 4-byte linear pointer lin (in DDR-relative   */
++/* bytes, segment 0 = the 64 KB xdata map) is split 8086-style into */
++/* DSEG = lin >> 12 and DPTR = lin & 0FFFh (normalized), so a walk  */
++/* with INC DPTR covers 60 KB without touching the segment.         */
++/*-----------------------------------------------------------------*/
++static void
++t51_splitMerge (const char *dsegreg)
++{
++  /* in: A = byte n+1, __t51_acc1 = byte n ; out: segment byte = high
++     nibble of byte n and low nibble of byte n+1, swapped */
++  emitcode ("xrl", "a,%s", DP2_RESULT_REG);
++  emitcode ("anl", "a,#0x0f");
++  emitcode ("xrl", "a,%s", DP2_RESULT_REG);
++  emitcode ("swap", "a");
++  emitcode ("mov", "%s,a", dsegreg);
++}
++
++static void
++t51_loadFar (operand * op)
++{
++  int key = (IS_SYMOP (op) && IS_ITEMP (op)) ? OP_SYMBOL (op)->key : -1;
++
++  if (AOP_TYPE (op) == AOP_IMMD)
++    {
++      /* the address of a static: segment 0 */
++      t51_segZero (0);
++      emitcode ("mov", "dptr,%s", aopGet (op, 0, TRUE, FALSE, NULL));
++      return;
++    }
++  if (AOP_TYPE (op) == AOP_LIT)
++    {
++      unsigned long v = ulFromVal (AOP (op)->aopu.aop_lit);
++      if (v < 0x10000ul)
++        {
++          t51_segZero (0);
++          emitcode ("mov", "dptr,#0x%04lx", v);
++        }
++      else
++        {
++          emitcode ("mov", "dsegl,#0x%02lx", (v >> 12) & 0xfful);
++          emitcode ("mov", "dsegh,#0x%02lx", (v >> 20) & 0xfful);
++          emitcode ("mov", "dptr,#0x%04lx", v & 0x0ffful);
++          t51_seg[0] = T51_SEG_OP;
++          t51_segkey[0] = -1;
++        }
++      return;
++    }
++  if (key >= 0 && t51_seg[0] == T51_SEG_OP && t51_segkey[0] == key &&
++      !AOP_USESDPTR (op) && !AOP_USESDPTR2 (op))
++    {
++      /* DSEG already holds this pointer's segment */
++      MOVA (aopGet (op, 1, FALSE, FALSE, NULL));
++      emitcode ("anl", "a,#0x0f");
++      emitcode ("mov", "dph,a");
++      emitcode ("mov", "dpl,%s", aopGet (op, 0, FALSE, FALSE, NULL));
++      return;
++    }
++  if (AOP_USESDPTR (op) || AOP_USESDPTR2 (op))
++    {
++      /* the pointer itself is reached through DPTR: copy it first */
++      int i;
++      _startLazyDPSEvaluation ();
++      for (i = 0; i < 4; i++)
++        {
++          MOVA (aopGet (op, i, FALSE, FALSE, NULL));
++          emitcode ("push", "acc");
++        }
++      _endLazyDPSEvaluation ();
++      emitcode ("pop", "acc");
++      emitcode ("mov", "%s,a", DP2_RESULT_REG);         /* b3 */
++      emitcode ("pop", "acc");                          /* b2 */
++      emitcode ("xch", "a,%s", DP2_RESULT_REG);
++      t51_splitMerge ("dsegh");
++      emitcode ("pop", "acc");                          /* b1 */
++      emitcode ("xch", "a,%s", DP2_RESULT_REG);
++      t51_splitMerge ("dsegl");
++      emitcode ("mov", "a,%s", DP2_RESULT_REG);
++      emitcode ("anl", "a,#0x0f");
++      emitcode ("mov", "dph,a");
++      emitcode ("pop", "dpl");
++      key = -1;
++    }
++  else
++    {
++      MOVA (aopGet (op, 3, FALSE, FALSE, NULL));
++      emitcode ("mov", "%s,a", DP2_RESULT_REG);
++      MOVA (aopGet (op, 2, FALSE, FALSE, NULL));
++      emitcode ("xch", "a,%s", DP2_RESULT_REG);
++      t51_splitMerge ("dsegh");
++      MOVA (aopGet (op, 1, FALSE, FALSE, NULL));
++      emitcode ("xch", "a,%s", DP2_RESULT_REG);
++      t51_splitMerge ("dsegl");
++      emitcode ("mov", "a,%s", DP2_RESULT_REG);
++      emitcode ("anl", "a,#0x0f");
++      emitcode ("mov", "dph,a");
++      emitcode ("mov", "dpl,%s", aopGet (op, 0, FALSE, FALSE, NULL));
++    }
++  t51_seg[0] = T51_SEG_OP;
++  t51_segkey[0] = key;
++}
++
++static void
++t51FarPointerGet (operand * left, operand * result, iCode * ic, iCode * pi)
++{
++  sym_link *retype = getSpec (operandType (result));
++  sym_link *letype = getSpec (operandType (left));
++  int size, offset = 0;
++
++  D (emitcode (";", "t51FarPointerGet"));
++
++  aopOp (left, ic, FALSE, FALSE);
++  t51_loadFar (left);
++  aopOp (result, ic, FALSE, TRUE);
++  t51_farOp = TRUE;
++  if (IS_BITFIELD (retype) || IS_BITFIELD (letype))
++    genUnpackBits (result, "dptr", FPOINTER);
++  else
++    {
++      size = AOP_SIZE (result);
++      _startLazyDPSEvaluation ();
++      while (size--)
++        {
++          genSetDPTR (0);
++          _flushLazyDPS ();
++          emitcode ("movx", "a,@dptr");
++          if (size)
++            emitcode ("inc", "dptr");
++          aopPut (result, "a", offset++);
++        }
++      _endLazyDPSEvaluation ();
++    }
++  t51_farOp = FALSE;
++  if (pi)
++    pi->generated = 0;
++  freeAsmop (result, NULL, ic, TRUE);
++  freeAsmop (left, NULL, ic, TRUE);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* genPointerGet - generate code for pointer get                   */
+ /*-----------------------------------------------------------------*/
+@@ -11153,7 +11864,10 @@ genPointerGet (iCode * ic, iCode * pi)
+       break;
+ 
+     case FPOINTER:
+-      genFarPointerGet (left, result, ic, pi);
++      if (TARGET_IS_T51)
++        t51FarPointerGet (left, result, ic, pi);
++      else
++        genFarPointerGet (left, result, ic, pi);
+       break;
+ 
+     case CPOINTER:
+@@ -11161,7 +11875,10 @@ genPointerGet (iCode * ic, iCode * pi)
+       break;
+ 
+     case GPOINTER:
+-      genGenPointerGet (left, result, ic, pi);
++      if (TARGET_IS_T51)
++        t51FarPointerGet (left, result, ic, pi);  /* generic = far: no tag */
++      else
++        genGenPointerGet (left, result, ic, pi);
+       break;
+     }
+ }
+@@ -11742,6 +12459,46 @@ genGenPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
+   freeAsmop (right, NULL, ic, TRUE);
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51FarPointerSet - store through a 4-byte linear pointer (-mt51) */
++/*-----------------------------------------------------------------*/
++static void
++t51FarPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
++{
++  sym_link *retype = getSpec (operandType (right));
++  sym_link *letype = getSpec (operandType (result));
++  int size, offset = 0;
++
++  D (emitcode (";", "t51FarPointerSet"));
++
++  aopOp (result, ic, FALSE, FALSE);
++  t51_loadFar (result);
++  aopOp (right, ic, FALSE, TRUE);
++  t51_farOp = TRUE;
++  if (IS_BITFIELD (retype) || IS_BITFIELD (letype))
++    genPackBits (operandType (result)->next, right, "dptr", FPOINTER);
++  else
++    {
++      size = AOP_SIZE (right);
++      _startLazyDPSEvaluation ();
++      while (size--)
++        {
++          MOVA (aopGet (right, offset++, FALSE, FALSE, NULL));
++          genSetDPTR (0);
++          _flushLazyDPS ();
++          emitcode ("movx", "@dptr,a");
++          if (size)
++            emitcode ("inc", "dptr");
++        }
++      _endLazyDPSEvaluation ();
++    }
++  t51_farOp = FALSE;
++  if (pi)
++    pi->generated = 0;
++  freeAsmop (right, NULL, ic, TRUE);
++  freeAsmop (result, NULL, ic, TRUE);
++}
++
+ /*-----------------------------------------------------------------*/
+ /* genPointerSet - stores the value into a pointer location        */
+ /*-----------------------------------------------------------------*/
+@@ -11794,11 +12551,17 @@ genPointerSet (iCode * ic, iCode * pi)
+       break;
+ 
+     case FPOINTER:
+-      genFarPointerSet (right, result, ic, pi);
++      if (TARGET_IS_T51)
++        t51FarPointerSet (right, result, ic, pi);
++      else
++        genFarPointerSet (right, result, ic, pi);
+       break;
+ 
+     case GPOINTER:
+-      genGenPointerSet (right, result, ic, pi);
++      if (TARGET_IS_T51)
++        t51FarPointerSet (right, result, ic, pi);
++      else
++        genGenPointerSet (right, result, ic, pi);
+       break;
+ 
+     case CPOINTER:
+@@ -11856,6 +12619,70 @@ genIfx (iCode * ic, iCode * popIc)
+   ic->generated = 1;
+ }
+ 
++/*-----------------------------------------------------------------*/
++/* t51AddrOf - address of a symbol as a -mt51 pointer              */
++/*   statics: segment 0, {lo, hi, 0, 0};                           */
++/*   external stack: SSEG * 4096 + _bpx + offset (__t51_xlin)      */
++/*-----------------------------------------------------------------*/
++static void
++t51AddrOf (iCode * ic, symbol * sym)
++{
++  operand *result = IC_RESULT (ic);
++  int size = AOP_SIZE (result);
++  int offset;
++
++  if (sym->onStack)
++    {
++      int off = sym->stack;
++      emitcode ("mov", "a,_bpx");
++      emitcode ("add", "a,#!constbyte", (unsigned) (off & 0xff));
++      emitcode ("mov", "dpl,a");
++      emitcode ("mov", "a,(_bpx + 1)");
++      emitcode ("addc", "a,#!constbyte", (unsigned) ((off >> 8) & 0xff));
++      emitcode ("mov", "dph,a");
++      if (size > 2)
++        {
++          emitcode ("lcall", "__t51_xlin");     /* dpl, dph, b, a = linear */
++          emitcode ("push", "acc");
++          emitcode ("push", "b");
++        }
++      emitcode ("push", "dph");
++      emitcode ("push", "dpl");
++      _startLazyDPSEvaluation ();
++      for (offset = 0; offset < size && offset < 4; offset++)
++        {
++          emitcode ("pop", "acc");
++          aopPut (result, "a", offset);
++        }
++      _endLazyDPSEvaluation ();
++      return;
++    }
++
++  if (size > 2)
++    {
++      memmap *space = SPEC_OCLS (sym->etype);
++      if (space && !IN_FARSPACE (space) && !IS_FUNC (sym->type))
++        werror (E_INCOMPAT_PTYPES);     /* -mt51: no linear address for __data / __idata / __code objects */
++    }
++  _startLazyDPSEvaluation ();
++  for (offset = 0; offset < size; offset++)
++    {
++      struct dbuf_s dbuf;
++      dbuf_init (&dbuf, 128);
++      if (offset == 0)
++        dbuf_printf (&dbuf, "#%s", sym->rname);
++      else if (offset == 1)
++        dbuf_tprintf (&dbuf, "#!his", sym->rname);
++      else if (offset == 2 && IS_FUNC (sym->type))
++        dbuf_printf (&dbuf, "#(%s >> 16)", sym->rname);  /* the bank */
++      else
++        dbuf_printf (&dbuf, "#0x00");
++      aopPut (result, dbuf_c_str (&dbuf), offset);
++      dbuf_destroy (&dbuf);
++    }
++  _endLazyDPSEvaluation ();
++}
++
+ /*-----------------------------------------------------------------*/
+ /* genAddrOf - generates code for address of                       */
+ /*-----------------------------------------------------------------*/
+@@ -11870,6 +12697,12 @@ genAddrOf (iCode * ic)
+ 
+   aopOp (IC_RESULT (ic), ic, FALSE, FALSE);
+ 
++  if (TARGET_IS_T51)
++    {
++      t51AddrOf (ic, sym);
++      goto release;
++    }
++
+   /* if the operand is on the stack then we
+      need to get the stack offset of this
+      variable */
+@@ -12257,6 +13090,26 @@ genJumpTab (iCode * ic)
+   aopOp (IC_JTCOND (ic), ic, FALSE, FALSE);
+   /* get the condition into accumulator */
+   MOVA (aopGet (IC_JTCOND (ic), 0, FALSE, FALSE, NULL));
++  if (TARGET_IS_T51)
++    {
++      /* 3-byte LJMP entries; the T51 sign-extends A in JMP @A+DPTR, so the
++         whole offset goes into DPTR and A is 0 */
++      freeAsmop (IC_JTCOND (ic), NULL, ic, TRUE);
++      jtab = newiTempLabel (NULL);
++      emitcode ("mov", "b,#0x03");
++      emitcode ("mul", "ab");
++      emitcode ("add", "a,#!tlabel", labelKey2num (jtab->key));
++      emitcode ("mov", "dpl,a");
++      emitcode ("mov", "a,b");
++      emitcode ("addc", "a,#(!tlabel >> 8)", labelKey2num (jtab->key));
++      emitcode ("mov", "dph,a");
++      emitcode ("clr", "a");
++      emitcode ("jmp", "@a+dptr");
++      emitLabel (jtab);
++      for (jtab = setFirstItem (IC_JTLABELS (ic)); jtab; jtab = setNextItem (IC_JTLABELS (ic)))
++        emitcode ("ljmp", "!tlabel", labelKey2num (jtab->key));
++      return;
++    }
+   /* multiply by four! */
+   emitcode ("add", "a,acc");
+   emitcode ("add", "a,acc");
+@@ -12371,6 +13224,26 @@ genCast (iCode * ic)
+       sym_link *type = operandType (right);
+ 
+       /* pointer to generic pointer */
++      if (IS_GENPTR (ctype) && TARGET_IS_T51)
++        {
++          /* -mt51: generic = far = 4-byte linear, no tag. A __code (or function)
++             address is zero-extended; a __data / __idata / __pdata pointer has no
++             linear address. */
++          if (IS_PTR (type) && (DCL_TYPE (type) == POINTER || DCL_TYPE (type) == IPOINTER || DCL_TYPE (type) == PPOINTER))
++            werror (E_INCOMPAT_PTYPES);
++          size = AOP_SIZE (right);
++          offset = 0;
++          _startLazyDPSEvaluation ();
++          while (size-- && offset < AOP_SIZE (result))
++            {
++              aopPut (result, aopGet (right, offset, FALSE, FALSE, NULL), offset);
++              offset++;
++            }
++          while (offset < AOP_SIZE (result))
++            aopPut (result, zero, offset++);
++          _endLazyDPSEvaluation ();
++          goto release;
++        }
+       if (IS_GENPTR (ctype))
+         {
+           if (IS_PTR (type) || IS_FUNC (type))
+@@ -14352,6 +15225,8 @@ gen390Code (iCode * lic)
+   else
+     spname = "sp";
+ 
++  t51_forget ();
++
+   for (ic = lic; ic; ic = ic->next)
+     {
+       initGenLineElement ();
+@@ -14520,6 +15395,7 @@ gen390Code (iCode * lic)
+ 
+         case INLINEASM:
+           genInline (ic);
++          t51_forget ();        /* inline asm may change P2 or the segments */
+           break;
+ 
+         case GETABIT:
+diff --git a/src/ds390/ralloc.c b/src/ds390/ralloc.c
+index 5d6d2b5..4bae206 100644
+--- a/src/ds390/ralloc.c
++++ b/src/ds390/ralloc.c
+@@ -580,7 +580,10 @@ createStackSpil (symbol * sym)
+   /* if it is on the stack then update the stack */
+   if (IN_STACK (sloc->etype))
+     {
+-      currFunc->stack += getSize (sloc->type);
++      if (TARGET_IS_T51 && SPEC_OCLS (sloc->etype) == xstack)
++        currFunc->xstack += getSize (sloc->type);  /* -mt51: spills on the external stack */
++      else
++        currFunc->stack += getSize (sloc->type);
+       _G.stackExtend += getSize (sloc->type);
+     }
+   else
+@@ -2158,6 +2161,10 @@ freeAllRegs ()
+ 
+   for (i = B0_IDX; i < ds390_nBitRegs; i++)
+     regs390[i].isFree = 1;
++
++  /* -mt51: r0 / r1 are the external-stack pointers (P2:Ri), never allocated */
++  if (TARGET_IS_T51)
++    regs390[R0_IDX].isFree = regs390[R1_IDX].isFree = 0;
+ }
+ 
+ /*-----------------------------------------------------------------*/
+@@ -2540,6 +2547,9 @@ packRegsDPTRnuse (operand * op, unsigned dptr)
+ 
+   if (!IS_SYMOP (op) || !IS_ITEMP (op))
+     return 0;
++  /* -mt51: DPTR / DPTR1 are scratch for the segment loads, never variables */
++  if (TARGET_IS_T51)
++    return 0;
+   opsym = OP_SYMBOL (op);
+ 
+   if (opsym->remat || opsym->ruonly || opsym->dptr)
+@@ -2698,6 +2708,9 @@ packRegsDPTRuse (operand * op)
+ 
+   if (!IS_SYMOP (op) || !IS_ITEMP (op))
+     return NULL;
++  /* -mt51: a 4-byte linear pointer never lives in dpl/dph/b/a across iCodes */
++  if (TARGET_IS_T51 && IS_PTR (operandType (op)))
++    return NULL;
+   if (OP_SYMBOL (op)->remat || OP_SYMBOL (op)->ruonly)
+     return NULL;
+ 
+@@ -3405,6 +3418,8 @@ ds390_assignRegisters (ebbIndex * ebbi)
+   setToNull ((void *) &_G.totRegAssigned);
+   setToNull ((void *) &_G.funcrUsed);
+   ds390_ptrRegReq = _G.stackExtend = _G.dataExtend = 0;
++  if (TARGET_IS_T51)
++    ds390_ptrRegReq = 1;        /* -mt51: r0/r1 stay free as external-stack pointers */
+   if ((currFunc && IFFUNC_ISREENT (currFunc->type)) || options.stackAuto)
+     {
+       ds390_nBitRegs = 8;

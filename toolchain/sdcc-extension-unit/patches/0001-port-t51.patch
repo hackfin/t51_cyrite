@@ -1,0 +1,674 @@
+Subject: [PATCH] sdcc -mt51: register the t51 port (ds390 backend variant, own PORT, driver, headers, library build)
+
+ device/include/asm/t51/features.h |  24 +++
+ device/include/inttypes.h         |   2 +-
+ device/include/sdcc-lib.h         |   3 +
+ device/include/stdarg.h           |   2 +-
+ device/include/stddef.h           |   2 +-
+ device/include/stdint.h           |   6 +-
+ device/include/stdlib.h           |   4 +-
+ device/include/string.h           |   2 +-
+ device/lib/Makefile.in            |  15 ++
+ src/SDCCmain.c                    |  10 +-
+ src/SDCCpeeph.c                   |   6 +-
+ src/ds390/main.c                  | 350 ++++++++++++++++++++++++++++++++++++++
+ src/port.h                        |   7 +-
+ 13 files changed, 419 insertions(+), 14 deletions(-)
+
+diff --git a/device/include/asm/t51/features.h b/device/include/asm/t51/features.h
+new file mode 100644
+index 0000000..9737a6c
+--- /dev/null
++++ b/device/include/asm/t51/features.h
+@@ -0,0 +1,24 @@
++/*-------------------------------------------------------------------------
++   features.h - T51 (sdcc -mt51) specific features.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++
++#ifndef __SDCC_ASM_T51_FEATURES_H
++#define __SDCC_ASM_T51_FEATURES_H   1
++
++#define _REENTRANT	__reentrant
++#define _CODE		__code
++
++/* Generic pointers are 4-byte linear addresses into the whole data space
++   (statics, external stack, DDR), so no memory qualifier is needed. */
++#define _AUTOMEM
++#define _STATMEM
++
++#define _RETURN ret
++#define __SDCC_NONBANKED __nonbanked
++
++#endif
+diff --git a/device/include/inttypes.h b/device/include/inttypes.h
+index bd4dce1..505d614 100644
+--- a/device/include/inttypes.h
++++ b/device/include/inttypes.h
+@@ -241,7 +241,7 @@ typedef struct {
+ intmax_t imaxabs(intmax_t j);
+ 
+ /* NOTE: SDCC does not currently support struct return types on these architectures */
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16)
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16)
+ imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom);
+ #endif
+ 
+diff --git a/device/include/sdcc-lib.h b/device/include/sdcc-lib.h
+index 1eede23..e708631 100644
+--- a/device/include/sdcc-lib.h
++++ b/device/include/sdcc-lib.h
+@@ -51,6 +51,9 @@
+ #elif defined(__SDCC_ds390)
+ #include <asm/ds390/features.h>
+ 
++#elif defined(__SDCC_t51)
++#include <asm/t51/features.h>
++
+ #elif defined(__SDCC_stm8)
+ #include <asm/stm8/features.h>
+ 
+diff --git a/device/include/stdarg.h b/device/include/stdarg.h
+index 870f0f8..5fd2f7a 100644
+--- a/device/include/stdarg.h
++++ b/device/include/stdarg.h
+@@ -36,7 +36,7 @@ typedef unsigned char * va_list;
+ #define va_start(marker, last)  { marker = (va_list)&last + sizeof(last); }
+ #define va_arg(marker, type)    *((type *)((marker += sizeof(type)) - sizeof(type)))
+ 
+-#elif defined(__SDCC_ds390) || defined(__SDCC_ds400)
++#elif defined(__SDCC_ds390) || defined(__SDCC_ds400) || defined(__SDCC_t51)
+ 
+ typedef unsigned char * va_list;
+ #define va_start(marker, first) { marker = (va_list)&first; }
+diff --git a/device/include/stddef.h b/device/include/stddef.h
+index ecfdb6d..30f6a89 100644
+--- a/device/include/stddef.h
++++ b/device/include/stddef.h
+@@ -36,7 +36,7 @@
+ 
+ #ifndef __PTRDIFF_T_DEFINED
+ #define __PTRDIFF_T_DEFINED
+-#if defined (__SDCC_mcs51) || defined (__SDCC_ds390)
++#if defined (__SDCC_mcs51) || defined (__SDCC_ds390) || defined (__SDCC_t51)
+   typedef long int ptrdiff_t;
+ #else
+   typedef int ptrdiff_t; // 16 bit ptrdiff_t is in violation of the ISO C99, C11, C17 standards, but complies with C90 and C23.
+diff --git a/device/include/stdint.h b/device/include/stdint.h
+index 5c52938..dc63891 100644
+--- a/device/include/stdint.h
++++ b/device/include/stdint.h
+@@ -97,7 +97,7 @@ typedef unsigned long long int  uint_fast64_t;
+ #endif // __SPECIFIED_WIDTH_INTEGER_TYPES_DEFINED
+ 
+ /* Types for `void *' pointers.  */
+-#if defined (__SDCC_mcs51) || defined (__SDCC_ds390)
++#if defined (__SDCC_mcs51) || defined (__SDCC_ds390) || defined (__SDCC_t51)
+   typedef long int              intptr_t;
+   typedef unsigned long int     uintptr_t;
+ #else
+@@ -190,7 +190,7 @@ typedef unsigned long long int  uintmax_t;
+ #endif
+ 
+ /* Values to test for integral types holding `void *' pointer.  */
+-#if defined (__SDCC_mcs51) || defined (__SDCC_ds390)
++#if defined (__SDCC_mcs51) || defined (__SDCC_ds390) || defined (__SDCC_t51)
+ #define INTPTR_MIN             (-2147483647L-1)
+ #define INTPTR_MAX             (2147483647L)
+ #define UINTPTR_MAX            (4294967295UL)
+@@ -224,7 +224,7 @@ typedef unsigned long long int  uintmax_t;
+ /* Limits of other integer types.  */
+ 
+ /* Limits of `ptrdiff_t' type.  */
+-#if defined (__SDCC_mcs51) || defined (__SDCC_ds390)
++#if defined (__SDCC_mcs51) || defined (__SDCC_ds390) || defined (__SDCC_t51)
+ #define PTRDIFF_MIN           (-2147483647L-1)
+ #define PTRDIFF_MAX           (2147483647L)
+ #else
+diff --git a/device/include/stdlib.h b/device/include/stdlib.h
+index 2cbe74f..a8e92a1 100644
+--- a/device/include/stdlib.h
++++ b/device/include/stdlib.h
+@@ -30,7 +30,7 @@
+ #ifndef __STDC_VERSION_STDLIB_H__
+ #define __STDC_VERSION_STDLIB_H__ 201710L /* TODO: replace by __STDC_VERSION__ when this header becomes C23-compliant! */
+ 
+-#if !defined(__SDCC_mcs51) && !defined(__SDCC_ds390) && !defined(__SDCC_ds400) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_mos65c02) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16) && !defined(__SDCC_pdk13) && !defined(__SDCC_pdk14) && !defined(__SDCC_pdk15)
++#if !defined(__SDCC_mcs51) && !defined(__SDCC_ds390) && !defined(__SDCC_ds400) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_mos65c02) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16) && !defined(__SDCC_pdk13) && !defined(__SDCC_pdk14) && !defined(__SDCC_pdk15)
+ #define __reentrant
+ #endif
+ 
+@@ -144,7 +144,7 @@ typedef struct
+ 	long long int quot;
+ 	long long int rem;
+ } lldiv_t;
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
+ div_t div(int numer, int denom);
+ ldiv_t ldiv(long int numer, long int denom);
+ #if !defined(__SDCC_mos6502) && !defined(__SDCC_mos65c02) // size of struct return is limited to <= 8 
+diff --git a/device/include/string.h b/device/include/string.h
+index 38f205f..0971153 100644
+--- a/device/include/string.h
++++ b/device/include/string.h
+@@ -54,7 +54,7 @@ typedef int errno_t;
+ 
+ #endif
+ 
+-#if defined(__SDCC_mcs51) || defined(__SDCC_hc08) || defined(__SDCC_ds390) || defined(__SDCC_pic14) || defined(__SDCC_pic16) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
++#if defined(__SDCC_mcs51) || defined(__SDCC_hc08) || defined(__SDCC_ds390) || defined(__SDCC_t51) || defined(__SDCC_pic14) || defined(__SDCC_pic16) || defined(__SDCC_mos6502) || defined(__SDCC_mos65c02)
+ #define __SDCC_BROKEN_STRING_FUNCTIONS
+ #endif
+ 
+diff --git a/device/lib/Makefile.in b/device/lib/Makefile.in
+index 8abcb7f..8f89456 100644
+--- a/device/lib/Makefile.in
++++ b/device/lib/Makefile.in
+@@ -199,6 +199,10 @@ ifeq ($(OPT_DISABLE_DS400), 0)
+ TARGETS        += model-ds400
+ endif
+ 
++ifeq ($(OPT_DISABLE_DS390), 0)
++TARGETS        += model-t51
++endif
++
+ ifeq ($(OPT_DISABLE_HC08), 0)
+ TARGETS        += model-hc08
+ endif
+@@ -347,6 +351,17 @@ model-ds400:
+ 	  $(MAKE) MODELFLAGS="-mds400" PORT=ds400 PORTINCDIR=$(INCDIR)/mcs51 objects || exit 1; \
+ 	fi
+ 
++# -mt51 (T51 + XU segment registers): the port-specific Makefile is made
++# here from t51/Makefile.in, so configure needs no change.
++model-t51:
++	if grep '^ds390$$' $(top_builddir)/ports.build > /dev/null; then \
++	  mkdir -p t51; \
++	  sed -e 's|[@]srcdir[@]|$(abspath $(srcdir))/t51|g' -e 's|[@]top_builddir[@]|$(abspath $(top_builddir))|g' \
++	      -e 's|[@]abs_top_builddir[@]|$(abs_top_builddir)|g' -e 's|[@]LIB_TYPE[@]|$(LIB_TYPE)|g' \
++	      $(srcdir)/t51/Makefile.in > t51/Makefile; \
++	  $(MAKE) MODELFLAGS="-mt51" PORT=t51 PORTINCDIR=$(INCDIR)/mcs51 objects || exit 1; \
++	fi
++
+ model-xa51:
+ 	if grep '^xa51$$' $(top_builddir)/ports.build > /dev/null; then \
+ 	  $(MAKE) MODELFLAGS="-mxa51" PORT=xa51 objects-xa51 || exit 1; \
+diff --git a/src/SDCCmain.c b/src/SDCCmain.c
+index e7e8bd6..1bda710 100644
+--- a/src/SDCCmain.c
++++ b/src/SDCCmain.c
+@@ -352,6 +352,9 @@ static PORT *_ports[] = {
+ #if !OPT_DISABLE_DS400
+   &ds400_port,
+ #endif
++#if !OPT_DISABLE_DS390
++  &t51_port,
++#endif
+ #if !OPT_DISABLE_HC08
+   &hc08_port,
+ #endif
+@@ -528,6 +531,9 @@ printVersionInfo (FILE * stream)
+            " TD- "
+ #endif
+            SDCC_VERSION_STR
++#if !OPT_DISABLE_DS390
++           "-t51"               /* patched SDCC with the T51 port (-mt51) */
++#endif
+ #ifdef SDCC_SUB_VERSION_STR
+            "/" SDCC_SUB_VERSION_STR
+ #endif
+@@ -1822,7 +1828,9 @@ linkEdit (char **envp)
+       else                      /* For all the other ports which need linker script */
+         {
+           fprintf (lnkfile, "-muwx\n-%c %s\n", out_fmt, dbuf_c_str (&binFileName));
+-          if (TARGET_MCS51_LIKE)
++          /* -mt51: no memory summary; sdld's -M check rejects code banks linked
++             above 64 KB (n*10000h + 8000h) */
++          if (TARGET_MCS51_LIKE && !TARGET_IS_T51)
+             fprintf (lnkfile, "-M\n");
+         }
+ 
+diff --git a/src/SDCCpeeph.c b/src/SDCCpeeph.c
+index 867bf0c..27ed758 100644
+--- a/src/SDCCpeeph.c
++++ b/src/SDCCpeeph.c
+@@ -999,7 +999,7 @@ notVolatileVariable(const char *var, lineNode *currPl, lineNode *endPl)
+   /* Can't tell if indirect accesses are volatile or not, so
+   ** assume they are (if there is a volatile access in the function at all), just to be safe.
+   */
+-  if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400)
++  if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51)
+     {
+       if (*var=='@')
+         return global_not_volatile;
+@@ -1307,7 +1307,7 @@ error:
+ static const char *
+ operandBaseName (const char *op)
+ {
+-  if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400)
++  if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51)
+     {
+       if (!strncmp (op, "ar", 2) && ISCHARDIGIT(*(op+2)) && !*(op+3))
+         return op+1;
+@@ -1822,7 +1822,7 @@ FBYNAME (operandsNotRelated)
+               goto done;
+             }
+ 
+-          if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400)
++          if (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51)
+             {
+               /* handle overlapping 'dptr' vs. { 'dpl', 'dph' }  */
+               if (!strcmp (op1, "dptr") && (!strcmp (op2, "dpl") || !strcmp (op2, "dph")) ||
+diff --git a/src/ds390/main.c b/src/ds390/main.c
+index 5777477..fd5c158 100644
+--- a/src/ds390/main.c
++++ b/src/ds390/main.c
+@@ -1732,3 +1732,353 @@ PORT ds400_port =
+   0,                            /* Number of registers handled in the tree-decomposition-based register allocator in SDCCralloc.hpp */
+   PORT_MAGIC
+ };
++
++/*---------------------------------------------------------------------------------*/
++/*                               T51 specific                                      */
++/*                                                                                 */
++/* -mt51: the T51 core (8051 ISA, SecondDPTR = 1: DPS is one bit, no toggle, no    */
++/* auto-increment) behind the powerdrive XU. The XU forms every MOVX address as    */
++/* seg16 * 4096 + off16 (8086-style overlapping segments):                         */
++/*   MOVX @DPTR, DPS.0 = 0  ->  DSEG  (B1h/B2h)  * 4096 + DPH:DPL                  */
++/*   MOVX @DPTR, DPS.0 = 1  ->  DSEG1 (B3h/B4h)  * 4096 + DPH1:DPL1                */
++/*   MOVX @Ri               ->  SSEG  (B5h/B6h)  * 4096 + P2:Ri   (external stack) */
++/* Linear addresses below 10000h are the old 64 KB xdata map.                      */
++/* Code generation is ds390's non-flat24 ("large") path: 16-bit LCALL/LJMP,       */
++/* assembled by sdas8051. Data pointers are 4-byte linear addresses.              */
++/*---------------------------------------------------------------------------------*/
++
++/* the ds390 keywords plus code banking (abi T5) */
++static char *_t51_keywords[] =
++{
++  "at", "bit", "code", "critical", "data", "far", "idata", "interrupt", "near",
++  "pdata", "reentrant", "sfr", "sfr16", "sfr32", "sbit", "using", "xdata",
++  "_data", "_code", "_generic", "_near", "_xdata", "_pdata", "_idata", "_naked",
++  "banked", "nonbanked",
++  NULL
++};
++
++/* -mt51: segment of the external stack of main (SSEG at reset of the program);
++   default 0010h = linear 0x10000, the first 64 KB above the xdata map */
++static int t51_xstack_seg = 0x0010;
++
++static OPTION _t51_options[] =
++  {
++    { 0, "--xstack-seg",        &t51_xstack_seg, "-mt51: segment (SSEG) of the external stack (default 0x10)", CLAT_INTEGER },
++    { 0, OPTION_STACK_SIZE,     &options.stack_size, "Tells the linker to allocate this space for stack", CLAT_INTEGER },
++    { 0, "--parms-in-bank1",    &options.parms_in_bank1, "use Bank1 for parameter passing"},
++    { 0, NULL }
++  };
++
++static const char *_t51_asmCmd[] =
++{
++  "sdas8051", "$l", "$3", "$2", "$1.asm", NULL
++};
++
++static const char * const _libs_t51[] = { "libt51", STD_LIB, STD_INT_LIB, STD_LONG_LIB, STD_FP_LIB, "liblonglong", NULL, };
++
++static void
++_t51_setDefaultOptions (void)
++{
++  options.model = MODEL_LARGE;
++  options.stack10bit = 0;
++  options.stackAuto = 1;        /* reentrant code is the default (FreeRTOS, ISRs) */
++  options.useXstack = 1;        /* frames on the external stack {SSEG, P2:Ri} */
++  options.xstack_loc = 0;       /* offset of the external stack in its segment */
++}
++
++static bool
++_t51_parseOptions (int *pargc, char **argv, int *i)
++{
++  /* DS390-only options: the T51 has no MDU, no 10-bit stack, no flat24 mode */
++  if (!strcmp (argv[*i], "--use-accelerator") || !strcmp (argv[*i], "--stack-10bit") ||
++      !strcmp (argv[*i], OPTION_FLAT24_MODEL) || !strcmp (argv[*i], "--protect-sp-update"))
++    {
++      fprintf (stderr, "*** error: %s is a ds390 option, not supported by -mt51\n", argv[*i]);
++      exit (EXIT_FAILURE);
++    }
++  return FALSE;
++}
++
++static const char *
++_t51_get_model (void)
++{
++  return "t51";
++}
++
++static void
++_t51_finaliseOptions (void)
++{
++  if (options.noXinitOpt)
++    port->genXINIT = 0;
++
++  if (options.model != MODEL_LARGE)
++    {
++      fprintf (stderr, "*** error: -mt51 supports only the large model\n");
++      options.model = MODEL_LARGE;
++    }
++  options.stack10bit = 0;
++  options.useAccelerator = 0;
++
++  port->mem.default_local_map = xdata;
++  port->mem.default_globl_map = xdata;
++}
++
++static void
++_t51_genAssemblerPreamble (FILE * of)
++{
++  fputs (iComments2, of);
++  fputs ("; T51 + XU: SFRs used by sdcc -mt51\n", of);
++  fputs (iComments2, of);
++  fputs ("dpl\t=\t0x82\n", of);
++  fputs ("dph\t=\t0x83\n", of);
++  fputs ("dpl1\t=\t0x84\n", of);
++  fputs ("dph1\t=\t0x85\n", of);
++  fputs ("dps\t=\t0x86\t; one bit: DPS.0 selects DPTR1\n", of);
++  fputs ("dsegl\t=\t0xB1\t; segment of MOVX @DPTR (DPS.0 = 0)\n", of);
++  fputs ("dsegh\t=\t0xB2\n", of);
++  fputs ("dseg1l\t=\t0xB3\t; segment of MOVX @DPTR (DPS.0 = 1)\n", of);
++  fputs ("dseg1h\t=\t0xB4\n", of);
++  fputs ("ssegl\t=\t0xB5\t; segment of MOVX @Ri (external stack)\n", of);
++  fputs ("ssegh\t=\t0xB6\n", of);
++  fputs ("cbl\t=\t0xA1\t; code bank of the window 8000h-FFFFh\n", of);
++  fputs ("\t.globl\t__t51_acc1\t; scratch byte (IRAM) in place of the DS390 acc1\n", of);
++  if (options.parms_in_bank1)
++    {
++      int i;
++      for (i = 0; i < 8; i++)
++        fprintf (of, "b1_%d\t=\t0x%02X\n", i, 8 + i);
++    }
++}
++
++static int
++_t51_genIVT (struct dbuf_s * oBuf, symbol ** interrupts, int maxInterrupts)
++{
++  int i;
++
++  dbuf_printf (oBuf, "\tljmp\t__sdcc_gsinit_startup\n");
++  for (i = 0; i < maxInterrupts; i++)
++    {
++      if (interrupts[i])
++        {
++          dbuf_printf (oBuf, "\tljmp\t%s\n", interrupts[i]->rname);
++          if (i != maxInterrupts - 1)
++            dbuf_printf (oBuf, "\t.ds\t5\n");
++        }
++      else
++        {
++          dbuf_printf (oBuf, "\treti\n");
++          if (i != maxInterrupts - 1)
++            dbuf_printf (oBuf, "\t.ds\t7\n");
++        }
++    }
++  return TRUE;
++}
++
++/* Copy XINIT (code) to XISEG (xdata), clear XSEG. Both DPTRs, explicit DPS
++   writes (the T51 DPS has no auto-toggle). Segments are 0 after reset. */
++static void
++_t51_genXINIT (FILE * of)
++{
++  fprintf (of, ";       _t51_genXINIT() start\n");
++  fprintf (of, "        mov     a,#l_XINIT\n");
++  fprintf (of, "        orl     a,#l_XINIT>>8\n");
++  fprintf (of, "        jz      00003$\n");
++  fprintf (of, "        mov     a,#s_XINIT\n");
++  fprintf (of, "        add     a,#l_XINIT\n");
++  fprintf (of, "        mov     r1,a\n");
++  fprintf (of, "        mov     a,#s_XINIT>>8\n");
++  fprintf (of, "        addc    a,#l_XINIT>>8\n");
++  fprintf (of, "        mov     r2,a\n");
++  fprintf (of, "        mov     dptr,#s_XINIT\n");
++  fprintf (of, "        mov     dps,#1\n");
++  fprintf (of, "        mov     dptr,#s_XISEG\n");
++  fprintf (of, "        mov     dps,#0\n");
++  fprintf (of, "00001$: clr     a\n");
++  fprintf (of, "        movc    a,@a+dptr\n");
++  fprintf (of, "        inc     dptr\n");
++  fprintf (of, "        mov     dps,#1\n");
++  fprintf (of, "        movx    @dptr,a\n");
++  fprintf (of, "        inc     dptr\n");
++  fprintf (of, "        mov     dps,#0\n");
++  fprintf (of, "        mov     a,dpl\n");
++  fprintf (of, "        cjne    a,ar1,00001$\n");
++  fprintf (of, "        mov     a,dph\n");
++  fprintf (of, "        cjne    a,ar2,00001$\n");
++  fprintf (of, "00003$:\n");
++  fprintf (of, ";       _t51_genXINIT() end\n");
++
++  fprintf (of, ";       _t51_genXRAMCLEAR() start\n");
++  fprintf (of, "        mov	r0,#l_XSEG\n");
++  fprintf (of, "        mov	a,r0\n");
++  fprintf (of, "        orl	a,#(l_XSEG >> 8)\n");
++  fprintf (of, "        jz	00008$\n");
++  fprintf (of, "        mov	r1,#((l_XSEG + 255) >> 8)\n");
++  fprintf (of, "        mov	dptr,#s_XSEG\n");
++  fprintf (of, "        clr     a\n");
++  fprintf (of, "00007$:	movx	@dptr,a\n");
++  fprintf (of, "        inc	dptr\n");
++  fprintf (of, "        djnz	r0,00007$\n");
++  fprintf (of, "        djnz	r1,00007$\n");
++  fprintf (of, "00008$:\n");
++  fprintf (of, ";       _t51_genXRAMCLEAR() end\n");
++}
++
++static void
++_t51_genInitStartup (FILE *of)
++{
++  fprintf (of, "__sdcc_gsinit_startup:\n");
++  fprintf (of, "\tmov\tsp,#__start__stack - 1\n");
++  fprintf (of, "\tmov\tdps,#0\n");
++  fprintf (of, "\tclr\ta\n");
++  fprintf (of, "\tmov\tdsegl,a\n");
++  fprintf (of, "\tmov\tdsegh,a\n");
++  fprintf (of, "\tmov\tdseg1l,a\n");
++  fprintf (of, "\tmov\tdseg1h,a\n");
++  /* the external stack: SSEG * 4096 + _spx, 16-bit _spx growing up
++     (--xstack-seg, --xstack-loc) */
++  fprintf (of, "\tmov\tssegl,#0x%02x\n", t51_xstack_seg & 0xff);
++  fprintf (of, "\tmov\tssegh,#0x%02x\n", (t51_xstack_seg >> 8) & 0xff);
++  fprintf (of, "\tmov\t_spx,#0x%02x\n", options.xstack_loc & 0xff);
++  fprintf (of, "\tmov\t_spx+1,#0x%02x\n", (options.xstack_loc >> 8) & 0xff);
++  fprintf (of, "\tlcall\t___sdcc_external_startup\n");
++  fprintf (of, "\tmov\ta,dpl\n");
++  fprintf (of, "\tjz\t__sdcc_init_data\n");
++  fprintf (of, "\tljmp\t__sdcc_program_startup\n");
++  fprintf (of, "__sdcc_init_data:\n");
++
++  if (port->genXINIT)
++    port->genXINIT (of);
++}
++
++PORT t51_port =
++{
++  TARGET_ID_T51,
++  "t51",
++  "T51 + XU segments (ds390 variant)",   /* Target name */
++  NULL,
++  {
++    glue,
++    TRUE,                       /* Emit glue around main */
++    MODEL_LARGE,
++    MODEL_LARGE,
++    _t51_get_model,
++  },
++  {
++    _t51_asmCmd,
++    NULL,
++    "-plosgffwy",               /* Options with debug */
++    "-plosgffw",                /* Options without debug */
++    0,
++    ".asm",
++    NULL                        /* no do_assemble function */
++  },
++  {                             /* Linker */
++    _linkCmd,
++    NULL,
++    NULL,
++    ".rel",
++    1,
++    NULL,                       /* crt */
++    _libs_t51,                  /* libs */
++  },
++  {
++    _defaultRules,
++    getInstructionSize,
++    getRegsRead,
++    getRegsWritten,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++  },
++  /* Sizes: char, short, int, long, long long, near ptr, far ptr, gptr, func ptr, banked func ptr, bit, float, _BitInt (in bits) */
++  { 1, 2, 2, 4, 8, 1, 4, 4, 3, 3, 1, 4, 64 },  /* far = generic = 4-byte linear pointer; function pointer {addr16, bank8} */
++
++  /* tags for generic pointers */
++  { 0x00, 0x40, 0x60, 0x80 },           /* far, near, xstack, code */
++
++  {
++    "XSEG    (XDATA)",
++    "STACK   (DATA)",
++    "CSEG    (CODE)",
++    "DSEG    (DATA)",
++    "ISEG    (DATA)",
++    "PSEG    (PAG,XDATA)",
++    "XSEG    (XDATA)",
++    "BSEG    (BIT)",
++    "RSEG    (DATA)",
++    "GSINIT  (CODE)",
++    "OSEG    (OVR,DATA)",
++    "GSFINAL (CODE)",
++    "HOME    (CODE)",
++    "XISEG   (XDATA)",          // initialized xdata
++    "XINIT   (CODE)",           // a code copy of xiseg
++    "CONST   (CODE)",           // const_name - const data (code or not)
++    "CABS    (ABS,CODE)",       // cabs_name - const absolute data (code or not)
++    "XABS    (ABS,XDATA)",      // xabs_name - absolute xdata/pdata
++    "IABS    (ABS,DATA)",       // iabs_name - absolute idata/data
++    NULL,                       // name of segment for initialized variables
++    NULL,                       // name of segment for copies of initialized variables in code space
++    NULL,
++    NULL,
++    1,
++    true,
++    1                           // No fancy alignments supported.
++  },
++  { NULL, NULL },
++  0,                            // ABI revision
++  { +1, 1, 4, 1, 4, 0, 0 },     /* reent_overhead 4: caller's _spx and _bpx on the external stack */
++  { -1, FALSE },                /* no MDU: 8x8 MUL AB only */
++  { ds390_emitDebuggerSymbol },
++  {
++    255/4,      /* maxCount */
++    4,          /* sizeofElement */
++    {8,12,20},  /* sizeofMatchJump[] */
++    {10,14,22}, /* sizeofRangeCompare[] */
++    4,          /* sizeofSubtract */
++    7,          /* sizeofDispatch */
++  },
++  "_",
++  _ds390_init,
++  _t51_parseOptions,
++  _t51_options,
++  NULL,
++  _t51_finaliseOptions,
++  _t51_setDefaultOptions,
++  ds390_assignRegisters,
++  _ds390_getRegName,
++  0,
++  NULL,
++  _t51_keywords,
++  _t51_genAssemblerPreamble,
++  NULL,                         /* no genAssemblerEnd */
++  _t51_genIVT,
++  _t51_genXINIT,
++  _t51_genInitStartup,
++  _ds390_reset_regparm,
++  _ds390_regparm,
++  NULL,
++  NULL,
++  _ds390_nativeMulCheck,
++  hasExtBitOp,                  /* hasExtBitOp */
++  oclsExpense,                  /* oclsExpense */
++  FALSE,
++  TRUE,                         /* little endian */
++  0,                            /* leave lt */
++  0,                            /* leave gt */
++  1,                            /* transform <= to ! > */
++  1,                            /* transform >= to ! < */
++  1,                            /* transform != to !(a == b) */
++  0,                            /* leave == */
++  FALSE,                        /* No array initializer support. */
++  cseCostEstimation,
++  NULL,                         /* no builtins: the ds390 ones assume DPX and the DPS toggle */
++  GPOINTER,                     /* treat unqualified pointers as "generic" pointers */
++  1,                            /* reset labelKey to 1 */
++  1,                            /* globals & local static allowed */
++  0,
++  PORT_MAGIC
++};
+diff --git a/src/port.h b/src/port.h
+index 06a4151..bb26af8 100644
+--- a/src/port.h
++++ b/src/port.h
+@@ -35,6 +35,7 @@
+ #define TARGET_ID_MOS6502  25
+ #define TARGET_ID_MOS65C02 26
+ #define TARGET_ID_R800     27
++#define TARGET_ID_T51      28
+ 
+ /* Macro to test the target we are compiling for.
+    Can only be used after SDCCmain has defined the port
+@@ -43,6 +44,7 @@
+ #define TARGET_IS_AVR      (port->id == TARGET_ID_AVR)
+ #define TARGET_IS_DS390    (port->id == TARGET_ID_DS390)
+ #define TARGET_IS_DS400    (port->id == TARGET_ID_DS400)
++#define TARGET_IS_T51      (port->id == TARGET_ID_T51)
+ #define TARGET_IS_PIC14    (port->id == TARGET_ID_PIC14)
+ #define TARGET_IS_PIC16    (port->id == TARGET_ID_PIC16)
+ #define TARGET_IS_Z80      (port->id == TARGET_ID_Z80)
+@@ -65,7 +67,7 @@
+ #define TARGET_IS_MOS6502  (port->id == TARGET_ID_MOS6502)
+ #define TARGET_IS_MOS65C02 (port->id == TARGET_ID_MOS65C02)
+ 
+-#define TARGET_MCS51_LIKE  (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400)
++#define TARGET_MCS51_LIKE  (TARGET_IS_MCS51 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51)
+ #define TARGET_Z80_LIKE    (TARGET_IS_Z80 || TARGET_IS_Z180 || TARGET_IS_SM83 || TARGET_IS_R2K || TARGET_IS_R2KA || TARGET_IS_R3KA || TARGET_IS_TLCS90 || TARGET_IS_EZ80_Z80 || TARGET_IS_Z80N || TARGET_IS_R800)
+ #define TARGET_IS_RABBIT   (TARGET_IS_R2K || TARGET_IS_R2KA || TARGET_IS_R3KA)
+ #define TARGET_HC08_LIKE   (TARGET_IS_HC08 || TARGET_IS_S08)
+@@ -491,6 +493,9 @@ extern PORT tininative_port;
+ #if !OPT_DISABLE_DS400
+ extern PORT ds400_port;
+ #endif
++#if !OPT_DISABLE_DS390
++extern PORT t51_port;           /* T51 + XU segment registers, a ds390 variant */
++#endif
+ #if !OPT_DISABLE_HC08
+ extern PORT hc08_port;
+ #endif
+diff --git a/src/SDCCopt.c b/src/SDCCopt.c
+--- a/src/SDCCopt.c
++++ b/src/SDCCopt.c
+@@ -2228,7 +2264,7 @@ optimizeOpWidth (eBBlock ** ebbs, int count)
+ 
+           // Only try to narrow wide counters.
+           // TODO: Handle signed types as well, maybe even transform int to unsigned int?
+-          if (!IS_INTEGRAL(oldcountertype) || bitsForType (oldcountertype) <= 8 || TARGET_IS_DS390 || TARGET_IS_DS400 || (!SPEC_USIGN (oldcountertype)))
++          if (!IS_INTEGRAL(oldcountertype) || bitsForType (oldcountertype) <= 8 || TARGET_IS_DS390 || TARGET_IS_DS400 || TARGET_IS_T51 || (!SPEC_USIGN (oldcountertype)))
+             continue;
+ 
+           ifx = ifxForOp (IC_RESULT (ic), ic);

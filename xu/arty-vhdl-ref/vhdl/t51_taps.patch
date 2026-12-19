@@ -1,0 +1,23 @@
+--- T51.vhd
++++ T51.vhd
+@@ -84,7 +84,10 @@
+ 		SFR_RData_in : in  std_logic_vector(7 downto 0);
+ 		IRAM_Wr      : out std_logic;
+ 		IRAM_Addr	   : out std_logic_vector(7 downto 0);
+-		IRAM_WData   : out std_logic_vector(7 downto 0)
++		IRAM_WData   : out std_logic_vector(7 downto 0);
++		-- powerdrive taps (observation only): Inst(1) (MOVX @Ri / @DPTR) and next_DPS (the DPTR select in use)
++		XMOVX_Ri     : out std_logic;
++		XDPS         : out std_logic
+ 	);
+ end T51;
+ 
+@@ -382,6 +385,8 @@
+ 	SFR_Wr <= SFR_Wr_i;
+ 	SFR_Addr <= Int_AddrA(6 downto 0);
+ 	SFR_WData <= Res_Bus;
++	XMOVX_Ri <= Inst(1);
++	XDPS <= next_DPS;
+ 	
+ 	SFR_Rd_RMW <= '1' when Last = '1' and MCode(3) = '1' and Int_AddrA(7) = '1' and
+ 	                       (Inst(7 downto 4) = "1000" or Inst(3 downto 1) /= "011") and

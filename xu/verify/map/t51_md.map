@@ -1,0 +1,6 @@
+# t51_md: our state field -> the VHDL register / variable
+st_old_acc old_acc
+st_old_b old_b
+st_work tmp1
+st_dvs tmp3
+st_cnt cnt

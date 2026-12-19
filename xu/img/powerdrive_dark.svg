@@ -1,0 +1,263 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1300" width="900" height="1300">
+  <!-- powerdrive: 1960s film poster (after the user's sketch img/sketch.png) -->
+  <defs>
+
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6fbcff"/><stop offset="1" stop-color="#e3f3ff"/>
+    </linearGradient>
+    <linearGradient id="paint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5a4a"/><stop offset="0.5" stop-color="#d81e1e"/><stop offset="1" stop-color="#7e0c10"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d9f1ff" stop-opacity="0.55"/><stop offset="1" stop-color="#7fb8e0" stop-opacity="0.45"/>
+    </linearGradient>
+    <radialGradient id="lamp" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.6" stop-color="#fff6b8"/><stop offset="1" stop-color="#ffd34d"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fffbe0" stop-opacity="0.8"/><stop offset="1" stop-color="#fffbe0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lens" cx="0.35" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/><stop offset="1" stop-color="#bfe6ff" stop-opacity="0.45"/>
+    </radialGradient>
+  
+    <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.45" stop-color="#b8bcc6"/>
+      <stop offset="0.55" stop-color="#6d717c"/><stop offset="1" stop-color="#dfe2e8"/>
+    </linearGradient>
+    <radialGradient id="vignette" cx="0.5" cy="0.5" r="0.75">
+      <stop offset="0.6" stop-color="#002b36" stop-opacity="0"/><stop offset="1" stop-color="#002b36" stop-opacity="0.6"/>
+    </radialGradient>
+    <pattern id="halftone" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(30)">
+      <circle cx="4.5" cy="4.5" r="2.1" fill="#5a1a06"/>
+    </pattern>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.25  0 0 0 0 0.16  0 0 0 0 0.08  0 0 0 0.55 -0.12"/>
+    </filter>
+    <filter id="wear" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.012 0.03" numOctaves="3" seed="3" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.0  0 0 0 0 0.17  0 0 0 0 0.21  0 0 0 1.6 -0.95"/>
+    </filter>
+  </defs>
+
+  <!-- paper + sunburst -->
+  <rect width="900" height="1300" fill="#002b36"/>
+  <rect x="24" y="24" width="852" height="1252" fill="#f29a2e"/>
+  <g fill="#e2572a" transform="translate(0 0)">
+    <clipPath id="frame"><rect x="24" y="24" width="852" height="1252"/></clipPath>
+    <g clip-path="url(#frame)">
+      <path d="M450 700 L2050 700 L2044 839 Z"/>
+      <path d="M450 700 L2026 978 L1995 1114 Z"/>
+      <path d="M450 700 L1954 1247 L1900 1376 Z"/>
+      <path d="M450 700 L1836 1500 L1761 1618 Z"/>
+      <path d="M450 700 L1676 1728 L1581 1831 Z"/>
+      <path d="M450 700 L1478 1926 L1368 2011 Z"/>
+      <path d="M450 700 L1250 2086 L1126 2150 Z"/>
+      <path d="M450 700 L997 2204 L864 2245 Z"/>
+      <path d="M450 700 L728 2276 L589 2294 Z"/>
+      <path d="M450 700 L450 2300 L311 2294 Z"/>
+      <path d="M450 700 L172 2276 L36 2245 Z"/>
+      <path d="M450 700 L-97 2204 L-226 2150 Z"/>
+      <path d="M450 700 L-350 2086 L-468 2011 Z"/>
+      <path d="M450 700 L-578 1926 L-681 1831 Z"/>
+      <path d="M450 700 L-776 1728 L-861 1618 Z"/>
+      <path d="M450 700 L-936 1500 L-1000 1376 Z"/>
+      <path d="M450 700 L-1054 1247 L-1095 1114 Z"/>
+      <path d="M450 700 L-1126 978 L-1144 839 Z"/>
+      <path d="M450 700 L-1150 700 L-1144 561 Z"/>
+      <path d="M450 700 L-1126 422 L-1095 286 Z"/>
+      <path d="M450 700 L-1054 153 L-1000 24 Z"/>
+      <path d="M450 700 L-936 -100 L-861 -218 Z"/>
+      <path d="M450 700 L-776 -328 L-681 -431 Z"/>
+      <path d="M450 700 L-578 -526 L-468 -611 Z"/>
+      <path d="M450 700 L-350 -686 L-226 -750 Z"/>
+      <path d="M450 700 L-97 -804 L36 -845 Z"/>
+      <path d="M450 700 L172 -876 L311 -894 Z"/>
+      <path d="M450 700 L450 -900 L589 -894 Z"/>
+      <path d="M450 700 L728 -876 L864 -845 Z"/>
+      <path d="M450 700 L997 -804 L1126 -750 Z"/>
+      <path d="M450 700 L1250 -686 L1368 -611 Z"/>
+      <path d="M450 700 L1478 -526 L1581 -431 Z"/>
+      <path d="M450 700 L1676 -328 L1761 -218 Z"/>
+      <path d="M450 700 L1836 -100 L1900 24 Z"/>
+      <path d="M450 700 L1954 153 L1995 286 Z"/>
+      <path d="M450 700 L2026 422 L2044 561 Z"/>
+    </g>
+  </g>
+  <rect x="24" y="24" width="852" height="1252" fill="url(#halftone)" opacity="0.18"/>
+
+  <!-- road -->
+  <g clip-path="url(#frame)">
+    <path d="M430 610 L470 610 L1000 1300 L-100 1300 Z" fill="#23383d"/>
+    <path d="M447 610 L453 610 L490 1300 L410 1300 Z" fill="#f1e2c0" opacity="0.55"/>
+    <g stroke-linecap="round">
+    <line x1="843" y1="722" x2="1207" y2="715" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="828" y1="776" x2="1211" y2="823" stroke="#2b1a12" stroke-width="3" opacity="0.35"/>
+    <line x1="820" y1="794" x2="1223" y2="864" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="817" y1="845" x2="1021" y2="908" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="739" y1="856" x2="974" y2="957" stroke="#2b1a12" stroke-width="3" opacity="0.35"/>
+    <line x1="753" y1="890" x2="889" y2="962" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="730" y1="926" x2="984" y2="1103" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="669" y1="966" x2="891" y2="1204" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="603" y1="950" x2="675" y2="1054" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="569" y1="976" x2="618" y2="1078" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="518" y1="966" x2="568" y2="1142" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="475" y1="977" x2="488" y2="1106" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="420" y1="994" x2="397" y2="1200" stroke="#2b1a12" stroke-width="4" opacity="0.35"/>
+    <line x1="359" y1="1003" x2="293" y2="1201" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="331" y1="965" x2="277" y2="1073" stroke="#2b1a12" stroke-width="6" opacity="0.35"/>
+    <line x1="272" y1="977" x2="167" y2="1124" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="264" y1="927" x2="77" y2="1124" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="208" y1="903" x2="-46" y2="1085" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="168" y1="890" x2="11" y2="979" stroke="#2b1a12" stroke-width="4" opacity="0.35"/>
+    <line x1="163" y1="845" x2="-152" y2="972" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="85" y1="829" x2="-147" y2="892" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="117" y1="786" x2="-247" y2="846" stroke="#2b1a12" stroke-width="6" opacity="0.35"/>
+    <line x1="106" y1="772" x2="-201" y2="810" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="71" y1="726" x2="-179" y2="723" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="79" y1="701" x2="-144" y2="684" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="121" y1="656" x2="-263" y2="570" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="121" y1="633" x2="-176" y2="546" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="95" y1="589" x2="-33" y2="538" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="184" y1="578" x2="-79" y2="426" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="204" y1="531" x2="-45" y2="330" stroke="#2b1a12" stroke-width="3" opacity="0.35"/>
+    <line x1="230" y1="495" x2="101" y2="357" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="277" y1="505" x2="191" y2="393" stroke="#2b1a12" stroke-width="6" opacity="0.35"/>
+    <line x1="302" y1="468" x2="247" y2="370" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="381" y1="498" x2="339" y2="359" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="419" y1="460" x2="388" y2="188" stroke="#2b1a12" stroke-width="8" opacity="0.35"/>
+    <line x1="483" y1="491" x2="517" y2="239" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="524" y1="494" x2="587" y2="293" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="553" y1="502" x2="623" y2="346" stroke="#2b1a12" stroke-width="4" opacity="0.35"/>
+    <line x1="615" y1="484" x2="701" y2="355" stroke="#fff4d6" stroke-width="4" opacity="0.85"/>
+    <line x1="657" y1="522" x2="745" y2="434" stroke="#2b1a12" stroke-width="6" opacity="0.35"/>
+    <line x1="678" y1="555" x2="787" y2="471" stroke="#2b1a12" stroke-width="8" opacity="0.35"/>
+    <line x1="757" y1="553" x2="933" y2="452" stroke="#fff4d6" stroke-width="6" opacity="0.85"/>
+    <line x1="766" y1="603" x2="912" y2="544" stroke="#fff4d6" stroke-width="8" opacity="0.85"/>
+    <line x1="793" y1="624" x2="1093" y2="532" stroke="#fff4d6" stroke-width="3" opacity="0.85"/>
+    <line x1="845" y1="655" x2="1243" y2="580" stroke="#2b1a12" stroke-width="3" opacity="0.35"/>
+    <line x1="778" y1="696" x2="988" y2="675" stroke="#2b1a12" stroke-width="6" opacity="0.35"/>
+    </g>
+  </g>
+
+  <!-- the car and the driver -->
+  <g transform="translate(-150 330)">
+  <!-- tyres -->
+  <rect x="238" y="610" width="100" height="98" rx="14" fill="#18181c"/>
+  <rect x="862" y="610" width="100" height="98" rx="14" fill="#18181c"/>
+
+  <!-- driver behind the windshield: tiny body, huge wheel; on the driver's side, the right as seen from the front -->
+  <g transform="translate(92 0)">
+  <rect x="590" y="392" width="20" height="40" fill="#9a9da6"/>
+  <path d="M566 500 L568 446 Q 570 428 590 426 L610 426 Q 630 428 632 446 L634 500 Z" fill="#1f5fae" stroke="#1c4aa0" stroke-width="2"/>
+  <text x="600" y="466" text-anchor="middle" font-family="Verdana, DejaVu Sans, sans-serif" font-size="17"
+        font-weight="bold" fill="#ffffff">T51</text>
+  <path d="M572 444 Q 552 462 548 482" fill="none" stroke="#1f5fae" stroke-width="9" stroke-linecap="round"/>
+  <path d="M628 444 Q 648 462 652 482" fill="none" stroke="#1f5fae" stroke-width="9" stroke-linecap="round"/>
+  <ellipse cx="600" cy="492" rx="74" ry="20" fill="none" stroke="#15151a" stroke-width="9"/>
+  <circle cx="548" cy="484" r="7" fill="#2b2b31"/><circle cx="652" cy="484" r="7" fill="#2b2b31"/>
+  </g>
+
+  <!-- windshield + frame -->
+  <path d="M372 500 L428 384 L772 384 L828 500 Z" fill="url(#glass)" stroke="#5c0a0c" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M450 400 L420 470" stroke="#ffffff" stroke-width="6" stroke-linecap="round" opacity="0.6"/>
+  <path d="M472 400 L456 438" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+  <!-- mirrors -->
+  <path d="M372 470 L320 446 Q 300 440 302 462 L306 482 Q 310 494 330 490 L372 488 Z" fill="#d81e1e" stroke="#5c0a0c" stroke-width="3"/>
+  <path d="M828 470 L880 446 Q 900 440 898 462 L894 482 Q 890 494 870 490 L828 488 Z" fill="#d81e1e" stroke="#5c0a0c" stroke-width="3"/>
+
+  <!-- car body (front) -->
+  <path d="M228 650 L242 548 Q 252 504 300 498 L900 498 Q 948 504 958 548 L972 650 Q 972 672 948 674 L252 674 Q 228 672 228 650 Z"
+        fill="url(#paint)" stroke="#5c0a0c" stroke-width="4"/>
+  <path d="M300 512 L900 512" stroke="#ffb0a6" stroke-width="5" stroke-linecap="round" opacity="0.8"/>
+  <path d="M592 500 L592 600 M608 500 L608 600" stroke="#ffffff" stroke-width="7" opacity="0.85"/>
+  <!-- headlights with glow -->
+  <ellipse cx="318" cy="560" rx="120" ry="60" fill="url(#glow)"/>
+  <ellipse cx="882" cy="560" rx="120" ry="60" fill="url(#glow)"/>
+  <ellipse cx="318" cy="560" rx="54" ry="24" fill="url(#lamp)" stroke="#5c0a0c" stroke-width="3"/>
+  <ellipse cx="882" cy="560" rx="54" ry="24" fill="url(#lamp)" stroke="#5c0a0c" stroke-width="3"/>
+  <!-- grille + plate -->
+  <rect x="470" y="584" width="260" height="52" rx="16" fill="#2a0507" stroke="#5c0a0c" stroke-width="3"/>
+  <g stroke="#7a1418" stroke-width="4"><line x1="484" y1="598" x2="716" y2="598"/><line x1="484" y1="610" x2="716" y2="610"/><line x1="484" y1="622" x2="716" y2="622"/></g>
+  <rect x="250" y="628" width="700" height="22" rx="11" fill="url(#chrome)" stroke="#3a3a40" stroke-width="2"/>
+  <rect x="536" y="640" width="128" height="30" rx="5" fill="#ffffff" stroke="#1d2a44" stroke-width="2"/>
+  <text x="600" y="663" text-anchor="middle" font-family="Verdana, DejaVu Sans, sans-serif" font-size="20" font-weight="bold" fill="#1d2a44">8051</text>
+
+  <!-- head: a DIP package peeking over the windshield -->
+  <g transform="translate(92 0)">
+  <g fill="#c9ccd3">
+    <rect x="560" y="316" width="10" height="6" rx="1"/><rect x="560" y="332" width="10" height="6" rx="1"/>
+    <rect x="560" y="348" width="10" height="6" rx="1"/><rect x="560" y="364" width="10" height="6" rx="1"/>
+    <rect x="630" y="316" width="10" height="6" rx="1"/><rect x="630" y="332" width="10" height="6" rx="1"/>
+    <rect x="630" y="348" width="10" height="6" rx="1"/><rect x="630" y="364" width="10" height="6" rx="1"/>
+  </g>
+  <rect x="567" y="302" width="66" height="96" rx="8" fill="#2b2b31" stroke="#15151a" stroke-width="2"/>
+  <path d="M592 302 A 8 8 0 0 0 608 302 Z" fill="#4a4a52"/>
+  <!-- mouth wide open in amazement -->
+  <ellipse cx="600" cy="378" rx="12" ry="15" fill="#5a0d18" stroke="#ff8fa3" stroke-width="2.5"/>
+  <ellipse cx="600" cy="386" rx="7" ry="5" fill="#ff6f8a"/>
+  <!-- oversized glasses: the XU -->
+  <path d="M500 320 Q 500 306 514 306 L586 306 Q 596 306 596 318 L592 350 Q 590 366 574 366 L520 366 Q 504 366 502 350 Z"
+        fill="url(#lens)" stroke="#1d2a44" stroke-width="7"/>
+  <path d="M700 320 Q 700 306 686 306 L614 306 Q 604 306 604 318 L608 350 Q 610 366 626 366 L680 366 Q 696 366 698 350 Z"
+        fill="url(#lens)" stroke="#1d2a44" stroke-width="7"/>
+  <path d="M594 318 Q 600 312 606 318" fill="none" stroke="#1d2a44" stroke-width="6"/>
+  <path d="M514 322 Q 518 314 530 313" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M686 322 Q 682 314 670 313" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <!-- tiny eyes, wide -->
+  <circle cx="555" cy="338" r="6" fill="#ffffff"/><circle cx="555" cy="338" r="3.6" fill="#111"/><circle cx="556.4" cy="336.4" r="1.2" fill="#fff"/>
+  <circle cx="645" cy="338" r="6" fill="#ffffff"/><circle cx="645" cy="338" r="3.6" fill="#111"/><circle cx="646.4" cy="336.4" r="1.2" fill="#fff"/>
+  <!-- label bar -->
+  <rect x="492" y="276" width="216" height="26" rx="9" fill="#1d2a44"/>
+  <text x="600" y="295" text-anchor="middle" font-family="Verdana, DejaVu Sans, sans-serif" font-size="15"
+        font-weight="bold" fill="#ffd34d" letter-spacing="1.5">EXTENSION UNIT</text>
+  <!-- eyebrows popping up in awe -->
+  <path d="M532 262 Q 552 248 572 260" fill="none" stroke="#2b2b31" stroke-width="5" stroke-linecap="round"/>
+  <path d="M628 260 Q 648 248 668 262" fill="none" stroke="#2b2b31" stroke-width="5" stroke-linecap="round"/>
+  <!-- sparkles -->
+  <g fill="#ffd34d" stroke="#c99a00" stroke-width="1">
+    <path d="M730 250 L735 264 L749 269 L735 274 L730 288 L725 274 L711 269 L725 264 Z"/>
+    <path d="M466 236 L470 246 L480 250 L470 254 L466 264 L462 254 L452 250 L462 246 Z"/>
+  </g>
+  </g>
+
+  </g>
+
+  <!-- the road's name, painted on it -->
+  <path d="M232 1038 L668 1038 L708 1100 L192 1100 Z" fill="#23383d"/>
+  <g transform="translate(450 1080) scale(1 0.9)">
+    <text text-anchor="middle" font-family="DejaVu Sans Condensed, DejaVu Sans, sans-serif" font-weight="bold" font-size="48" letter-spacing="3" fill="#fff4d6" opacity="0.92">Highway-32-bit</text>
+  </g>
+
+  <!-- tagline -->
+  <text x="450" y="104" text-anchor="middle" font-family="Noto Serif Display, DejaVu Serif, serif" font-style="italic"
+        font-size="30" fill="#2b1a12">Only 8 bits tall.</text>
+  <text x="450" y="142" text-anchor="middle" font-family="Noto Serif Display, DejaVu Serif, serif" font-style="italic"
+        font-size="30" fill="#2b1a12">Behind the wheel of 32.</text>
+
+  <!-- title -->
+  <g transform="translate(450 242) skewX(-10) rotate(-4)" text-anchor="middle" font-family="DejaVu Sans Condensed, DejaVu Sans, sans-serif" font-weight="bold">
+    <text y="0" font-size="104" fill="#2b1a12" transform="translate(7 7)">32-bit XU</text>
+    <text y="0" font-size="104" fill="#ffd23a" stroke="#9e1b1b" stroke-width="5" paint-order="stroke">32-bit XU</text>
+    <text y="96" font-size="82" fill="#2b1a12" transform="translate(7 7)">extension glasses</text>
+    <text y="96" font-size="82" fill="#ffd23a" stroke="#9e1b1b" stroke-width="5" paint-order="stroke">extension glasses</text>
+    <text y="202" font-size="88" fill="#2b1a12" transform="translate(7 7)">for T51</text>
+    <text y="202" font-size="88" fill="#ffd23a" stroke="#9e1b1b" stroke-width="5" paint-order="stroke">for T51</text>
+  </g>
+
+  <!-- credits block -->
+  <rect x="24" y="1100" width="852" height="176" fill="#073642"/>
+  <g font-family="DejaVu Sans Condensed, DejaVu Sans, sans-serif" fill="#93a1a1" text-anchor="middle">
+    <text x="450" y="1140" font-size="19" letter-spacing="3">STARRING</text>
+    <text x="450" y="1176" font-size="36" font-weight="bold" letter-spacing="4" fill="#b58900">THE T51</text>
+    <text x="450" y="1206" font-size="19" letter-spacing="2">and introducing THE EXTENSION UNIT</text>
+    <text x="450" y="1234" font-size="14" letter-spacing="1.5" opacity="0.9">with DDR3 · ETHERNET · FreeRTOS · lwIP — screenplay by SDCC -mt51 — directed in l8</text>
+    <text x="450" y="1260" font-size="15" font-weight="bold" letter-spacing="4" fill="#cb4b16">IN GLORIOUS 32 BITS · ON THE ARTY</text>
+  </g>
+
+  <!-- age: grain, worn ink, vignette -->
+  <rect width="900" height="1300" filter="url(#grain)" opacity="0.4"/>
+  <rect width="900" height="1300" filter="url(#wear)" opacity="0.18"/>
+  <rect width="900" height="1300" fill="url(#vignette)"/>
+</svg>

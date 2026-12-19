@@ -1,0 +1,23 @@
+# t51_uart: our state field -> the VHDL register / variable
+st_scon scon
+st_sbuf sbuf
+st_presc prescaler
+st_tick6 tick6
+st_baud_cnt baud_cnt
+st_baud_fix baudfix
+st_baud_c1_g baudc1_g
+st_rx_samples samples
+st_rx_filtered rx_filtered
+st_rx_phase bit_phase
+st_rx_shreg rx_shiftreg
+st_rx_bitcnt rx_bit_cnt
+st_rx_shifting rx_shifting
+st_tx_cnt tx_cnt
+st_tx_tick tx_tick
+st_tx_start tx_start
+st_tx_shifting tx_shifting
+st_tx_data tx_data
+st_tx_shreg tx_shiftreg
+st_tx_bitcnt tx_bit_cnt
+st_tx_txd txd_i
+st_rx_samples samples

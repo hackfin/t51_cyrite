@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 250" width="1000" height="250" role="img" aria-labelledby="t d" font-family="'Open Sans','Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif">
+<title id="t">Two ways to connect</title>
+<desc id="d">Either a cable straight from the PC to the Arty, or both on a switch with other machines.</desc>
+<style>
+  .bg{fill:#fdf6e3;stroke:#e4dcc4} .frame{fill:#f7efd9;stroke:#c9bd97;stroke-dasharray:6 4} .card{fill:#fffdf6;stroke:#d9cfb0}
+  .in{fill:#f4ecd6;stroke:#e4dcc4} .t{fill:#073642;font-weight:700} .s{fill:#3c5560} .m{fill:#3c5560;font-family:'DejaVu Sans Mono',Menlo,Consolas,monospace}
+  .l{fill:#1f6fa8;font-weight:600} .n{fill:#586e75;font-style:italic} .w{stroke:#586e75;fill:none;stroke-width:2} .h{fill:#586e75}
+  .a-blue{fill:#1f6fa8} .a-green{fill:#718700} .a-gold{fill:#b58900} .a-violet{fill:#6c71c4} .a-cyan{fill:#1f8f86} .a-red{fill:#c4462f}
+  .k{fill:#fff;font-weight:700}
+  @media (prefers-color-scheme: dark){
+  .bg{fill:#073642;stroke:#0e4552} .frame{fill:#06303b;stroke:#2f6270} .card{fill:#002b36;stroke:#1d5361}
+  .in{fill:#0a3c48;stroke:#1d5361} .t{fill:#eee8d5} .s{fill:#b4c0be} .m{fill:#b4c0be} .l{fill:#57aee8} .n{fill:#93a1a1}
+  .w{stroke:#93a1a1} .h{fill:#93a1a1} .a-blue{fill:#268bd2} .a-green{fill:#859900} }
+</style>
+<defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="h"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" class="h"/></marker></defs>
+<rect x="1" y="1" width="998" height="248" rx="14" class="bg"/>
+<text x="24" y="40" class="t" font-size="15" text-anchor="start">Direct</text>
+<rect x="130" y="20" width="210" height="62" rx="10" class="card"/>
+<path d="M140 20h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-blue"/>
+<text x="156" y="46" class="t" font-size="15" text-anchor="start">PC network port</text>
+<text x="156" y="68" class="s" font-size="13" text-anchor="start">192.168.77.1</text>
+<rect x="560" y="20" width="210" height="62" rx="10" class="card"/>
+<path d="M570 20h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-gold"/>
+<text x="586" y="46" class="t" font-size="15" text-anchor="start">Arty</text>
+<text x="586" y="68" class="s" font-size="13" text-anchor="start">192.168.77.51 and .50</text>
+<path d="M342 51L558 51" class="w" marker-end="url(#e)" marker-start="url(#b)"/>
+<text x="450" y="42" class="l" font-size="12.5" text-anchor="middle">any network cable</text>
+<text x="790" y="46" class="n" font-size="13" text-anchor="start">The simplest way.</text>
+<text x="790" y="65" class="n" font-size="13" text-anchor="start">No crossover cable needed.</text>
+<text x="24" y="152" class="t" font-size="15" text-anchor="start">Switch</text>
+<rect x="130" y="132" width="210" height="62" rx="10" class="card"/>
+<path d="M140 132h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-blue"/>
+<text x="156" y="158" class="t" font-size="15" text-anchor="start">PC network port</text>
+<text x="156" y="180" class="s" font-size="13" text-anchor="start">192.168.77.1</text>
+<rect x="395" y="132" width="110" height="62" rx="10" class="card"/>
+<path d="M405 132h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-cyan"/>
+<text x="421" y="158" class="t" font-size="15" text-anchor="start">Switch</text>
+<text x="421" y="180" class="s" font-size="13" text-anchor="start">unmanaged</text>
+<rect x="560" y="132" width="210" height="62" rx="10" class="card"/>
+<path d="M570 132h4v62h-4a10 10 0 0 1 -10 -10v-42a10 10 0 0 1 10 -10z" class="a-gold"/>
+<text x="586" y="158" class="t" font-size="15" text-anchor="start">Arty</text>
+<text x="586" y="180" class="s" font-size="13" text-anchor="start">192.168.77.51 and .50</text>
+<path d="M342 163L393 163" class="w" marker-end="url(#e)" marker-start="url(#b)"/>
+<path d="M507 163L558 163" class="w" marker-end="url(#e)" marker-start="url(#b)"/>
+<path d="M450 196L450 218" class="w"/>
+<text x="450" y="234" class="s" font-size="13" text-anchor="middle">other machines</text>
+<text x="790" y="152" class="n" font-size="13" text-anchor="start">With a DHCP server on the</text>
+<text x="790" y="171" class="n" font-size="13" text-anchor="start">switch, the T51 takes the</text>
+<text x="790" y="190" class="n" font-size="13" text-anchor="start">address it is given.</text>
+</svg>

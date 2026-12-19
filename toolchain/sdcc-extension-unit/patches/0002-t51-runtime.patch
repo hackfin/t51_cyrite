@@ -1,0 +1,697 @@
+Subject: [PATCH] sdcc -mt51: runtime library device/lib/t51 (external stack frames, DIV AB helper, linear stack addresses, banking trampoline, memcpy over both DPTRs)
+
+ device/lib/__memcpy.c      |   3 +-
+ device/lib/_spx.c          |   2 +
+ device/lib/div.c           |   2 +-
+ device/lib/imaxdiv.c       |   2 +-
+ device/lib/ldiv.c          |   2 +-
+ device/lib/lldiv.c         |   2 +-
+ device/lib/t51/Makefile.in |  69 ++++++++++++++++
+ device/lib/t51/t51bank.c   |  40 ++++++++++
+ device/lib/t51/t51divab.c  |  66 ++++++++++++++++
+ device/lib/t51/t51mem.c    | 176 +++++++++++++++++++++++++++++++++++++++++
+ device/lib/t51/t51rt.c     |  22 ++++++
+ device/lib/t51/t51stack.c  | 190 +++++++++++++++++++++++++++++++++++++++++++++
+ 12 files changed, 571 insertions(+), 5 deletions(-)
+
+diff --git a/device/lib/__memcpy.c b/device/lib/__memcpy.c
+index b1ae86e..7596222 100644
+--- a/device/lib/__memcpy.c
++++ b/device/lib/__memcpy.c
+@@ -28,6 +28,7 @@
+ 
+ #include <string.h>
+ 
++#if !defined(__SDCC_t51) /* -mt51: t51/t51mem.c, two DPTRs */
+ void *__memcpy (void *dst, const void *src, size_t n)
+ {
+ 	void *ret = dst;
+@@ -39,4 +40,4 @@ void *__memcpy (void *dst, const void *src, size_t n)
+ 
+ 	return(ret);
+ }
+-
++#endif
+diff --git a/device/lib/_spx.c b/device/lib/_spx.c
+index bad2faa..b928019 100644
+--- a/device/lib/_spx.c
++++ b/device/lib/_spx.c
+@@ -26,5 +26,7 @@
+    might be covered by the GNU General Public License.
+ -------------------------------------------------------------------------*/
+ 
++#if !defined(__SDCC_t51)  /* -mt51: 16-bit spx in t51/t51rt.c */
+ __data unsigned char spx ;
++#endif
+ __data unsigned char _page_no__;
+diff --git a/device/lib/div.c b/device/lib/div.c
+index 39bae40..74c4406 100644
+--- a/device/lib/div.c
++++ b/device/lib/div.c
+@@ -28,7 +28,7 @@
+ 
+ #include <stdlib.h>
+ 
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
+ div_t div(int numer, int denom)
+ {
+ 	div_t ret;
+diff --git a/device/lib/imaxdiv.c b/device/lib/imaxdiv.c
+index 81a9ebd..c85da4a 100644
+--- a/device/lib/imaxdiv.c
++++ b/device/lib/imaxdiv.c
+@@ -29,7 +29,7 @@
+ #include <inttypes.h>
+ 
+ /* NOTE: SDCC does not currently support struct return types on these architectures */
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16)
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) && !defined(__SDCC_pic14) && !defined(__SDCC_pic16)
+ imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom)
+ {
+   imaxdiv_t result = {numer / denom, numer % denom};
+diff --git a/device/lib/ldiv.c b/device/lib/ldiv.c
+index 40775dd..a1e3d16 100644
+--- a/device/lib/ldiv.c
++++ b/device/lib/ldiv.c
+@@ -28,7 +28,7 @@
+ 
+ #include <stdlib.h>
+ 
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) // struct return not yet supported
+ ldiv_t ldiv(long int numer, long int denom)
+ {
+ 	ldiv_t ret;
+diff --git a/device/lib/lldiv.c b/device/lib/lldiv.c
+index 894ed3f..ce6e56b 100644
+--- a/device/lib/lldiv.c
++++ b/device/lib/lldiv.c
+@@ -28,7 +28,7 @@
+ 
+ #include <stdlib.h>
+ 
+-#if !defined(__SDCC_ds390) && !defined(__SDCC_ds390) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) // struct return not yet supported
++#if !defined(__SDCC_ds390) && !defined(__SDCC_t51) && !defined(__SDCC_hc08) && !defined(__SDCC_s08) && !defined(__SDCC_mos6502) // struct return not yet supported
+ lldiv_t lldiv(long long int numer, long long int denom)
+ {
+ 	lldiv_t ret;
+diff --git a/device/lib/t51/Makefile.in b/device/lib/t51/Makefile.in
+new file mode 100644
+index 0000000..ebacc3c
+--- /dev/null
++++ b/device/lib/t51/Makefile.in
+@@ -0,0 +1,69 @@
++# libc/t51 (-mt51) Makefile
++
++VPATH  = @srcdir@
++srcdir = @srcdir@
++top_builddir = @top_builddir@
++abs_top_builddir = @abs_top_builddir@
++
++LIB_TYPE     = @LIB_TYPE@
++
++CC = $(top_builddir)/bin/sdcc
++SDAR = $(abs_top_builddir)/bin/sdar
++
++# override PORTDIR defined by super (parent) makefile
++override PORTDIR = ../build/t51
++
++#VERBOSE = --verbose
++
++OBJECTS = t51rt.rel t51divab.rel t51stack.rel t51bank.rel t51mem.rel
++
++SOURCES = $(patsubst %.rel,%.c,$(OBJECTS))
++
++CPPFLAGS = -I$(srcdir)/../../include -I$(srcdir)/../../include/mcs51
++CFLAGS = -mt51 $(CPPFLAGS) $(VERBOSE) --std-c23
++
++all: $(OBJECTS) $(PORTDIR)/libt51.lib
++
++clean:
++	rm -f *.lst *.rel *.sym *.cdb *.asm \#* *~ *.rst *.hex 
++	rm -f *.ihx temp.lnk *.map *.lib
++
++distclean: clean
++	rm -f Makefile Makefile.dep
++
++$(PORTDIR)/libt51.lib: $(OBJECTS)
++ifeq ($(LIB_TYPE), SDCCLIB)
++	rm -f $@; \
++	$(top_builddir)/bin/sdcclib -a $@ $(OBJECTS)
++else
++  ifeq ($(LIB_TYPE), AR)
++	$(SDAR) -rcSD $@ $(OBJECTS)
++  else
++    ifeq ($(LIB_TYPE), RANLIB)
++	$(SDAR) -rcD $@ $(OBJECTS)
++    else
++	rm -f $@;
++	for libfile in $(basename $(OBJECTS)); do echo $$libfile >>$@; done
++	cp $(OBJECTS) $(PORTDIR)
++    endif
++  endif
++endif
++
++%.rel: %.c
++	$(CC) -c $(CFLAGS) $<
++
++# Creating dependencies
++# ---------------------
++depend: Makefile.dep
++
++Makefile.dep: $(SOURCES)
++	rm -f Makefile.dep
++	for i in $^; do \
++	  $(CC) -M $(CPPFLAGS) $$i >$${i}.dep; \
++	  cat $${i}.dep >>Makefile.dep; \
++	  rm $${i}.dep; \
++	done
++
++ifeq "$(findstring $(MAKECMDGOALS),clean distclean)" ""
++  -include Makefile.dep
++endif
+diff --git a/device/lib/t51/t51bank.c b/device/lib/t51/t51bank.c
+new file mode 100644
+index 0000000..d387ead
+--- /dev/null
++++ b/device/lib/t51/t51bank.c
+@@ -0,0 +1,40 @@
++/*-------------------------------------------------------------------------
++   t51bank.c - code banking trampoline of sdcc -mt51 (abi T5)
++
++   Banked code runs in the window 8000h-FFFFh; the XU's CBL selects the bank.
++   A __banked function is linked at n*10000h + 8000h (bank n).
++
++   __sdcc_banked_call: R0/R1 = target address, R2 = bank. Used for every call
++   of a __banked function and for every call through a function pointer
++   ({addr16, bank8}, common targets have bank byte 0). The target returns with
++   a plain RET into the stub here, which restores the caller's bank: so any
++   function, banked or not, can be called directly or through the trampoline.
++   Keeps A, B, DPL, DPH (parameters, return value) and the flags; any register
++   bank. CBL is written only here, in the common area.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++
++void _sdcc_banked_call (void) __naked
++{
++  __asm
++	.globl	__sdcc_banked_ret
++	push	0xa1			; the caller's bank (CBL)
++	lcall	__t51_banked_go		; pushes the stub address below the target
++__sdcc_banked_ret:
++	pop	0xa1			; the target returned here: caller's bank back
++	ret
++__t51_banked_go:
++	xch	a,r0			; target low
++	push	acc
++	xch	a,r0
++	xch	a,r1			; target high
++	push	acc
++	xch	a,r1
++	mov	0xa1,r2			; switch the bank (one SFR write, common area)
++	ret				; "return" into the target
++  __endasm;
++}
+diff --git a/device/lib/t51/t51divab.c b/device/lib/t51/t51divab.c
+new file mode 100644
+index 0000000..bcb22f2
+--- /dev/null
++++ b/device/lib/t51/t51divab.c
+@@ -0,0 +1,66 @@
++/*-------------------------------------------------------------------------
++   t51divab.c - __t51_divab: DIV AB without the DIV AB opcode
++
++   The T51 divider gives correct results only inside a timing window
++   (isa.md 9.5), so sdcc -mt51 never emits DIV AB; it calls this routine.
++   In:  A = dividend, B = divisor.
++   Out: A = quotient, B = remainder, CY = 0, OV = 0.
++        B = 0: A = 0, B = 0, OV = 1 (the T51 divider's own result).
++   Changes only A, B and PSW flags; R0/R1 of the current bank are saved on
++   the stack, so it works in any register bank and in interrupt handlers.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++
++void _t51_divab (void) __naked
++{
++  __asm
++	xch	a,r0		; r0 = dividend
++	push	acc		; old r0
++	mov	a,r1
++	push	acc		; old r1
++	mov	a,b
++	jz	00009$
++	mov	r1,#8
++	clr	a		; a = remainder
++00001$:
++	xch	a,r0
++	add	a,acc		; dividend <<= 1, C = its msb
++	xch	a,r0
++	rlc	a		; remainder = remainder << 1 | C
++	jc	00002$		; 9-bit remainder: certainly >= B
++	clr	c
++	subb	a,b
++	jnc	00003$
++	add	a,b		; restore
++	sjmp	00004$
++00002$:
++	clr	c
++	subb	a,b
++00003$:
++	inc	r0		; quotient bit
++00004$:
++	djnz	r1,00001$
++	mov	b,a		; remainder
++	pop	acc
++	mov	r1,a
++	pop	acc
++	xch	a,r0		; a = quotient, r0 restored
++	clr	c
++	clr	ov
++	ret
++00009$:
++	pop	acc
++	mov	r1,a
++	pop	acc
++	mov	r0,a
++	clr	a
++	mov	b,a
++	clr	c
++	setb	ov
++	ret
++  __endasm;
++}
+diff --git a/device/lib/t51/t51mem.c b/device/lib/t51/t51mem.c
+new file mode 100644
+index 0000000..432e20f
+--- /dev/null
++++ b/device/lib/t51/t51mem.c
+@@ -0,0 +1,176 @@
++/*-------------------------------------------------------------------------
++   t51mem.c - -mt51: __memcpy over the two data pointers
++
++   dst (4-byte linear) arrives in dpl,dph,b,a; src and n were pushed onto the
++   external stack by the caller (n first, then src), the function is naked
++   (no frame): n at _spx-6, src at _spx-4.
++
++   Each pointer is split once (segment = lin >> 12, offset = lin & 0FFFh):
++   DPTR0 + DSEG gets dst, DPTR1 + DSEG1 gets src.  An offset below 1000h can
++   step F000h bytes without leaving the 64 KB window; longer copies go in
++   F000h chunks with the segments moved by 0Fh.  DPS, DSEG and DSEG1 are 0
++   again on return (abi: segments 0 at every call and return).
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version (with the SDCC library exception).
++-------------------------------------------------------------------------*/
++
++#include <string.h>
++
++void *__memcpy (void *dst, const void *src, size_t n) __naked
++{
++  (void) dst; (void) src; (void) n;
++  __asm
++	mov	r2,dpl			; dst, also the return value
++	mov	r3,dph
++	mov	r4,b
++	mov	r5,a
++	; r0/p2 -> n (spx - 6)
++	mov	a,_spx
++	clr	c
++	subb	a,#6
++	mov	r0,a
++	mov	a,(_spx + 1)
++	subb	a,#0
++	mov	p2,a
++	movx	a,@r0			; n low
++	mov	r6,a
++	lcall	00090$
++	movx	a,@r0			; n high
++	mov	r7,a
++	orl	a,r6
++	jnz	00001$
++	ljmp	00080$			; n == 0
++00001$:
++	; src -> DPTR1 / DSEG1
++	lcall	00090$
++	movx	a,@r0			; s0
++	mov	0x84,a			; dpl1
++	lcall	00090$
++	movx	a,@r0			; s1
++	mov	b,a
++	anl	a,#0x0f
++	mov	0x85,a			; dph1 = s1 & 0Fh
++	lcall	00090$
++	movx	a,@r0			; s2
++	mov	r1,a
++	mov	a,b
++	swap	a
++	anl	a,#0x0f
++	mov	b,a
++	mov	a,r1
++	swap	a
++	anl	a,#0xf0
++	orl	a,b
++	mov	0xb3,a			; dseg1l = s2.lo:s1.hi
++	mov	a,r1
++	swap	a
++	anl	a,#0x0f
++	mov	b,a
++	lcall	00090$
++	movx	a,@r0			; s3
++	swap	a
++	anl	a,#0xf0
++	orl	a,b
++	mov	0xb4,a			; dseg1h = s3.lo:s2.hi
++	; dst -> DPTR0 / DSEG
++	mov	dpl,r2
++	mov	a,r3
++	anl	a,#0x0f
++	mov	dph,a
++	mov	a,r3
++	swap	a
++	anl	a,#0x0f
++	mov	b,a
++	mov	a,r4
++	swap	a
++	anl	a,#0xf0
++	orl	a,b
++	mov	0xb1,a			; dsegl
++	mov	a,r4
++	swap	a
++	anl	a,#0x0f
++	mov	b,a
++	mov	a,r5
++	swap	a
++	anl	a,#0xf0
++	orl	a,b
++	mov	0xb2,a			; dsegh
++00010$:
++	; chunk: r7:r6 = remaining; take min (remaining, F000h)
++	clr	c
++	mov	a,r7
++	subb	a,#0xf0
++	jc	00020$			; remaining < F000h: last chunk
++	mov	r7,a			; remaining -= F000h
++	mov	r1,#0xf0		; chunk F000h: inner r0 = 0 (256), r1 = F0h
++	mov	r0,#0
++	lcall	00050$
++	; move both windows on: offset -= F000h, segment += 0Fh
++	mov	a,dph
++	add	a,#0x10
++	mov	dph,a
++	mov	a,0xb1
++	add	a,#0x0f
++	mov	0xb1,a
++	clr	a
++	addc	a,0xb2
++	mov	0xb2,a
++	mov	a,0x85
++	add	a,#0x10
++	mov	0x85,a
++	mov	a,0xb3
++	add	a,#0x0f
++	mov	0xb3,a
++	clr	a
++	addc	a,0xb4
++	mov	0xb4,a
++	mov	a,r6
++	orl	a,r7
++	jnz	00010$
++	sjmp	00070$
++00020$:
++	mov	a,r6
++	mov	r0,a
++	mov	a,r7
++	mov	r1,a
++	mov	a,r0
++	jz	00021$
++	inc	r1			; djnz pair: high counts partial rounds
++00021$:
++	lcall	00050$
++	sjmp	00070$
++00050$:
++	; copy r1:r0 bytes (djnz form), DPTR1 -> DPTR0
++	mov	0x86,#1
++	movx	a,@dptr
++	inc	dptr
++	mov	0x86,#0
++	movx	@dptr,a
++	inc	dptr
++	djnz	r0,00050$
++	djnz	r1,00050$
++	ret
++00070$:
++	clr	a
++	mov	0xb1,a
++	mov	0xb2,a
++	mov	0xb3,a
++	mov	0xb4,a
++00080$:
++	mov	dpl,r2
++	mov	dph,r3
++	mov	b,r4
++	mov	a,r5
++	ret
++00090$:
++	; r0 += 1 within the external stack (page carry into p2)
++	inc	r0
++	cjne	r0,#0,00091$
++	inc	p2
++00091$:
++	ret
++  __endasm;
++}
+diff --git a/device/lib/t51/t51rt.c b/device/lib/t51/t51rt.c
+new file mode 100644
+index 0000000..a8561df
+--- /dev/null
++++ b/device/lib/t51/t51rt.c
+@@ -0,0 +1,22 @@
++/*-------------------------------------------------------------------------
++   t51rt.c - run-time state of sdcc -mt51 (T51 core + XU segment registers)
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++
++/* 16-bit external stack pointer. The external stack is addressed as
++   SSEG * 4096 + P2:Ri (MOVX @Ri); it grows upwards. Its frame pointer is
++   the 16-bit _bpx of bpx.c. */
++__data unsigned int spx;
++
++/* The P2 value (page) belonging to the address held in R0 resp. R1 of the
++   external stack accesses: every MOVX @Ri is preceded by MOV P2,_t51_p2rN
++   unless P2 is known to hold it. */
++__data unsigned char _t51_p2r0;
++__data unsigned char _t51_p2r1;
++
++/* Scratch byte in place of the DS390 acc1 register. */
++__data unsigned char _t51_acc1;
+diff --git a/device/lib/t51/t51stack.c b/device/lib/t51/t51stack.c
+new file mode 100644
+index 0000000..d1840f7
+--- /dev/null
++++ b/device/lib/t51/t51stack.c
+@@ -0,0 +1,190 @@
++/*-------------------------------------------------------------------------
++   t51stack.c - frame entry / exit on the external stack of sdcc -mt51
++
++   The external stack lives at SSEG * 4096 + P2:Ri and grows upwards; _spx
++   is its 16-bit stack pointer, _bpx the frame pointer. A frame:
++
++     [stack parameters, P bytes] [caller's _spx] [caller's _bpx]
++     <- _bpx  [locals and spills, L bytes]  <- _spx
++
++   __t51_enter keeps the whole frame inside one 256-byte page, so that the
++   compiler can walk a frame variable with plain INC r0 / INC r1: if the
++   frame would straddle a page, the P parameter bytes are copied to the start
++   of the next page. P = 0FFh: never move (varargs, frames > 255 bytes).
++
++   __t51_enter: in  r0 = P, r2:r1 = L. Keeps A, B, DPL, DPH (the first
++                parameter). Uses r0-r7, P2, __t51_p2r0, __t51_p2r1, PSW.
++   __t51_leave: restores _spx and _bpx of the caller. Keeps A, B, DPL, DPH
++                and PSW (return value, a __bit result in C).
++
++   _spx is changed so that an interrupt arriving between the two byte
++   writes always sees a value above all live data: growing, the high byte is
++   written first; shrinking, the low byte first.
++
++   This library is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published by the
++   Free Software Foundation; either version 2, or (at your option) any
++   later version.
++-------------------------------------------------------------------------*/
++
++void _t51_enter (void) __naked
++{
++  __asm
++	push	acc
++	mov	r3,_spx			; r4:r3 = caller's _spx (top of the parameters)
++	mov	r4,(_spx + 1)
++	mov	a,r0
++	cjne	a,#0xff,00001$
++	sjmp	00010$			; never move
++00001$:
++	mov	r5,a			; r5 = P
++	mov	a,r3
++	clr	c
++	subb	a,r5
++	jc	00005$			; the parameters straddle a page
++	mov	a,r3
++	add	a,#4
++	jc	00005$
++	add	a,r1
++	jc	00005$			; the frame would cross into the next page
++	sjmp	00010$
++00005$:
++	; move the P parameter bytes to the next page
++	mov	a,r3			; r1 -> source = _spx - P   (page in __t51_p2r1)
++	clr	c
++	subb	a,r5
++	mov	r6,a
++	mov	a,r4
++	subb	a,#0
++	mov	__t51_p2r1,a
++	mov	a,r4			; destination page = page of _spx + 1
++	inc	a
++	mov	__t51_p2r0,a
++	mov	(_spx + 1),a		; allocate first (grows: high byte first)
++	mov	_spx,r5			; _spx = next page + P
++	mov	a,r1			; free r1 (L low) for the copy: keep it in r7
++	mov	r7,a
++	mov	a,r6
++	mov	r1,a
++	mov	r0,#0
++	mov	a,r5
++	jz	00008$
++00006$:
++	mov	p2,__t51_p2r1
++	movx	a,@r1
++	mov	p2,__t51_p2r0
++	movx	@r0,a
++	inc	r0
++	inc	r1
++	cjne	r1,#0,00007$
++	inc	__t51_p2r1
++00007$:
++	djnz	r5,00006$
++00008$:
++	mov	a,r7
++	mov	r1,a
++00010$:
++	; r0:__t51_p2r0 = _spx (current top), r7:r6 = _bpx = _spx + 4
++	mov	r0,_spx
++	mov	__t51_p2r0,(_spx + 1)
++	mov	a,_spx
++	add	a,#4
++	mov	r6,a
++	mov	a,(_spx + 1)
++	addc	a,#0
++	mov	r7,a
++	; _spx = _bpx + L   (grows: high byte first)
++	mov	a,r6
++	add	a,r1
++	mov	r1,a
++	mov	a,r7
++	addc	a,r2
++	mov	(_spx + 1),a
++	mov	_spx,r1
++	; store the caller's _spx and _bpx
++	mov	p2,__t51_p2r0
++	mov	a,r3
++	lcall	00020$
++	mov	a,r4
++	lcall	00020$
++	mov	a,_bpx
++	lcall	00020$
++	mov	a,(_bpx + 1)
++	movx	@r0,a
++	mov	_bpx,r6			; the frame pointer: one interrupt-safe step
++	mov	(_bpx + 1),r7		; (an interrupt keeps _bpx as it finds it)
++	pop	acc
++	ret
++00020$:					; store A, step r0 with carry into the page
++	movx	@r0,a
++	inc	r0
++	cjne	r0,#0,00021$
++	inc	__t51_p2r0
++	mov	p2,__t51_p2r0
++00021$:
++	ret
++  __endasm;
++}
++
++void _t51_leave (void) __naked
++{
++  __asm
++	push	psw
++	push	acc
++	mov	a,_bpx			; r0:__t51_p2r0 = _bpx - 4
++	add	a,#0xfc
++	mov	r0,a
++	mov	a,(_bpx + 1)
++	addc	a,#0xff
++	mov	__t51_p2r0,a
++	mov	p2,a
++	lcall	00030$
++	mov	r6,a			; caller's _spx low
++	lcall	00030$
++	mov	r7,a			; caller's _spx high
++	lcall	00030$
++	mov	r5,a			; caller's _bpx low
++	movx	a,@r0
++	mov	(_bpx + 1),a
++	mov	_bpx,r5
++	mov	_spx,r6			; release (shrinks: low byte first)
++	mov	(_spx + 1),r7
++	pop	acc
++	pop	psw
++	ret
++00030$:					; load A, step r0 with carry into the page
++	movx	a,@r0
++	inc	r0
++	cjne	r0,#0,00031$
++	inc	__t51_p2r0
++	mov	p2,__t51_p2r0
++00031$:
++	ret
++  __endasm;
++}
++
++/* __t51_xlin: the linear address of an external-stack byte.
++   in: DPH:DPL = 16-bit offset in the stack segment
++   out: DPL, DPH, B, A = SSEG * 4096 + offset (4-byte linear pointer). */
++void _t51_xlin (void) __naked
++{
++  __asm
++	mov	a,0xb5			; SSEGL
++	swap	a
++	anl	a,#0xf0
++	add	a,dph
++	mov	dph,a
++	mov	a,0xb6			; SSEGH
++	xrl	a,0xb5
++	anl	a,#0x0f
++	xrl	a,0xb5			; SSEGL high nibble, SSEGH low nibble
++	swap	a
++	addc	a,#0
++	mov	b,a
++	mov	a,0xb6
++	swap	a
++	anl	a,#0x0f
++	addc	a,#0
++	ret
++  __endasm;
++}
